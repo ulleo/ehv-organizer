@@ -16,12 +16,12 @@ import os
 import re
 import zipfile
 import zlib
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from copy import copy
 from dataclasses import dataclass, field
 from lzma import LZMAError
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 from unicodedata import normalize
 from uuid import uuid4
 from xml.etree import ElementTree as ET
@@ -562,27 +562,64 @@ def _prune_empty_parents(directory: Path, stop_at: Path) -> None:
         directory = directory.parent
 
 
-def _link_exclusive(source: Path, dest: Path) -> None:
-    """Publish without ever replacing a file that arrived under this name."""
-    try:
-        os.link(source, dest)
-    except FileExistsError as exc:
-        raise FileExistsError("打包期间同名文件已出现，保留现有文件") from exc
-    except OSError as exc:
-        raise OSError(f"书库无法通过硬链接安全写入文件：{exc}") from exc
+class _TargetDirectory:
+    """Keep file operations in the verified directory if its path is redirected."""
 
+    def __init__(self, root: Path, parent: Path, handles: ExitStack, created: list[Path]):
+        self.fd = None
+        directory = root
+        root.mkdir(parents=True, exist_ok=True)
+        if os.open in os.supports_dir_fd:
+            flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            self.fd = os.open(root, flags)
+            handles.callback(os.close, self.fd)
+        for name in parent.relative_to(root).parts:
+            directory /= name
+            if directory.resolve() != directory:
+                raise ValueError("书库目录已变化，已停止写入")
+            if not directory.is_dir():
+                os.mkdir(self._name(directory), dir_fd=self.fd)
+                created.append(directory)
+            if self.fd is not None:
+                self.fd = os.open(name, flags, dir_fd=self.fd)
+                handles.callback(os.close, self.fd)
+        if parent.resolve() != parent or (self.fd is not None
+                and not os.path.samestat(os.fstat(self.fd), parent.stat())):
+            raise ValueError("书库目录已变化，已停止写入")
 
-def _move_aside(dest: Path, tmp: Path) -> Path:
-    # Reserve a private name and verify hard-link support before touching
-    # the old file. Inspect the file actually moved, not just a prior stat.
-    backup = dest.with_name(f".ehv-{uuid4().hex}.bak")
-    _link_exclusive(tmp, backup)
-    try:
-        os.replace(dest, backup)
-    except OSError:
-        backup.unlink(missing_ok=True)
-        raise
-    return backup
+    def _name(self, path: Path) -> Path:
+        # Platforms without directory descriptors retain the resolved path.
+        return Path(path.name) if self.fd is not None else path
+
+    def create(self, path: Path) -> BinaryIO:
+        fd = os.open(self._name(path), os.O_WRONLY | os.O_EXCL | os.O_CREAT, 0o666, dir_fd=self.fd)
+        return os.fdopen(fd, "wb")
+
+    def unlink(self, path: Path) -> None:
+        try:
+            os.unlink(self._name(path), dir_fd=self.fd)
+        except FileNotFoundError:
+            pass
+
+    def link_exclusive(self, source: Path, dest: Path) -> None:
+        """Never replace a file that arrived under this name."""
+        try:
+            os.link(self._name(source), self._name(dest), src_dir_fd=self.fd, dst_dir_fd=self.fd)
+        except FileExistsError as exc:
+            raise FileExistsError("打包期间同名文件已出现，保留现有文件") from exc
+        except OSError as exc:
+            raise OSError(f"书库无法通过硬链接安全写入文件：{exc}") from exc
+
+    def move_aside(self, dest: Path, tmp: Path) -> Path:
+        # Verify hard-link support before touching the old file.
+        backup = dest.with_name(f".ehv-{uuid4().hex}.bak")
+        self.link_exclusive(tmp, backup)
+        try:
+            os.replace(self._name(dest), self._name(backup), src_dir_fd=self.fd, dst_dir_fd=self.fd)
+        except OSError:
+            self.unlink(backup)
+            raise
+        return backup
 
 
 def _cleanup_after_commit(
@@ -605,7 +642,7 @@ _IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif", 
                      ".tif", ".tiff", ".heic", ".heif", ".apng"}
 
 
-def _write_archive(manga: Manga, tmp: Path, previous: zipfile.ZipFile | None, xml: bytes) -> PackResult:
+def _write_archive(manga: Manga, tmp: BinaryIO, previous: zipfile.ZipFile | None, xml: bytes) -> PackResult:
     """Prepare a complete, unpublished archive. An empty directory isn't a source."""
     result = PackResult(gid=manga.gid, success=True)
     source = Path(manga.source_path) if manga.source_path else None
@@ -630,7 +667,7 @@ def _write_archive(manga: Manga, tmp: Path, previous: zipfile.ZipFile | None, xm
             result.skipped.append("源目录未找到图片，已沿用旧 CBZ 内容")
 
     # Store already compressed images verbatim. Only the generated XML is deflated.
-    with zipfile.ZipFile(tmp, "x", zipfile.ZIP_STORED) as archive:
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as archive:
         archive.writestr("ComicInfo.xml", xml, compress_type=zipfile.ZIP_DEFLATED)
         if files:
             for entry in files:
@@ -685,7 +722,8 @@ def _pack_one(session: Session, gid: str, paths: LibraryPaths) -> PackResult:
     manga = session.get(Manga, gid)
     if manga is None:
         return PackResult(gid=gid, success=False, error=f"Manga not found: {gid}")
-    result = _pack_record(session, manga, paths)
+    with ExitStack() as handles:
+        result = _pack_record(session, manga, paths, handles)
     if result.success:
         return result
     # A failed repair must not leave a missing or foreign archive green.
@@ -717,7 +755,7 @@ def _record_recovery(session: Session, paths: LibraryPaths, gid: str,
         paths.claim(gid, recovery, recorded)
 
 
-def _pack_record(session: Session, manga: Manga, paths: LibraryPaths) -> PackResult:
+def _pack_record(session: Session, manga: Manga, paths: LibraryPaths, handles: ExitStack) -> PackResult:
     gid = manga.gid
     if not manga.target_folder or manga.target_folder == "_unknown":
         return PackResult(gid=gid, success=False, error="未分组（_unknown / 待整理），先整理到位再打包")
@@ -737,28 +775,27 @@ def _pack_record(session: Session, manga: Manga, paths: LibraryPaths) -> PackRes
             old = old.resolve()
 
         rel, expected, dest = _resolve_rel_path(session, manga, paths)
+        if old_version and expected and old_version != expected:
+            # A matching GID does not prove that both copies have the same pages.
+            raise ValueError(f"同一作品存在两份 CBZ，保留两份文件，请核对路径冲突：{old_rel}、{rel}")
         xml = build_comicinfo(session, manga)
         # Resolve the selected name once. Check the physical destination as
         # well as the logical one before creating even a temporary directory.
         if ((root / rel).resolve() != dest
                 or not paths.allows(manga, str(dest.relative_to(root)))):
             raise ValueError("书库目录已变化，已停止写入")
-        root.mkdir(parents=True, exist_ok=True)
-        for directory in reversed(dest.parents):
-            if root not in directory.parents:
-                continue
-            if directory.resolve() != directory:
-                raise ValueError("书库目录已变化，已停止写入")
-            if not directory.is_dir():
-                directory.mkdir()
-                created_dirs.append(directory)
-        tmp = dest.with_name(f".ehv-{uuid4().hex}.tmp")
+        target = _TargetDirectory(root, dest.parent, handles, created_dirs)
         # A matching GID at the chosen destination is also an owned copy,
         # even when this record has a missing or stale packed_path.
         prior = old if old_version else (dest if expected else None)
         with _verified_copy(manga, prior, old_rel if old_version else rel,
                             old_version or expected) as archive:
-            result = _write_archive(manga, tmp, archive, xml)
+            temporary = dest.with_name(f".ehv-{uuid4().hex}.tmp")
+            with target.create(temporary) as output:
+                tmp = temporary
+                result = _write_archive(manga, output, archive, xml)
+                output.flush()
+                prepared = _identity(os.fstat(output.fileno()))
         manga = _lock_and_verify(session, manga, paths, rel, xml, original)
 
         if (root / rel).resolve() != dest:
@@ -766,16 +803,15 @@ def _pack_record(session: Session, manga: Manga, paths: LibraryPaths) -> PackRes
         if old and (_file_version(old) != old_version
                     or (old_version and (root / old_rel).resolve() != old)):
             raise ValueError("打包期间旧 CBZ 已变化，请核对后重试")
-        prepared = _file_version(tmp)
-        if prepared is None:
-            raise ValueError("打包临时文件已消失")
+        if _file_version(tmp) != prepared:
+            raise ValueError("打包临时文件已变化")
         if expected is not None:
             if _file_version(dest) != expected:
                 raise ValueError("打包目标已变化，保留现有文件")
-            backup = _move_aside(dest, tmp)
+            backup = target.move_aside(dest, tmp)
             if _file_version(backup) != expected:
                 raise ValueError("打包目标已变化，保留现有文件")
-        _link_exclusive(tmp, dest)
+        target.link_exclusive(tmp, dest)
         published = prepared
         if _file_version(dest) != published:
             raise ValueError("打包目标已被替换，未更新入库状态")
@@ -789,10 +825,10 @@ def _pack_record(session: Session, manga: Manga, paths: LibraryPaths) -> PackRes
             if published:
                 if _file_version(dest) not in (None, published):
                     raise OSError(f"打包目标已被替换，未覆盖：{rel}")
-                dest.unlink(missing_ok=True)
+                target.unlink(dest)
             if backup:
-                _link_exclusive(backup, dest)
-                backup.unlink()
+                target.link_exclusive(backup, dest)
+                target.unlink(backup)
         except OSError as rollback_error:
             message += f"；请检查文件 {(backup or dest).relative_to(root)}：{rollback_error}"
             # An external file took the original name while it was vacant.
@@ -808,7 +844,7 @@ def _pack_record(session: Session, manga: Manga, paths: LibraryPaths) -> PackRes
 
     if tmp:
         try:
-            tmp.unlink(missing_ok=True)
+            target.unlink(tmp)
         except OSError as exc:
             note = f"临时文件清理失败：{tmp.relative_to(root)}（{exc}）"
             if result.success:
@@ -842,7 +878,7 @@ def _pack_record(session: Session, manga: Manga, paths: LibraryPaths) -> PackRes
 
     if backup:
         try:
-            backup.unlink()
+            target.unlink(backup)
         except OSError as exc:
             result.skipped.append(f"备份清理失败：{backup.relative_to(root)}（{exc}）")
     if old_version and old != dest:
