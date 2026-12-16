@@ -1025,9 +1025,19 @@
                                                        maxlength="256" placeholder="请输入系列名称"
                                                        class="mt-1 block w-full px-3 py-2 text-sm font-medium border border-gray-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-purple-500">
                                             </label>
-                                            <div x-show="group.add_to_existing" class="text-sm font-medium">
+                                            <div x-show="group.add_to_existing && group.existing_series_candidates.length < 2" class="text-sm font-medium">
                                                 加入已有系列：<span x-text="group.existing_series_name"></span>
                                             </div>
+                                            <label x-show="group.add_to_existing && group.existing_series_candidates.length > 1" class="block text-sm font-medium text-amber-800">
+                                                同目录匹配到多个系列，请按 ID 选择
+                                                <select x-model.number="group.existing_series_id" :disabled="applyingSeries"
+                                                        class="mt-1 block w-full px-3 py-2 text-sm border border-gray-300 rounded-md bg-white">
+                                                    <option value="">请选择要加入的系列</option>
+                                                    <template x-for="candidate in group.existing_series_candidates" :key="candidate.id">
+                                                        <option :value="candidate.id" x-text="'#' + candidate.id + ' · ' + candidate.name"></option>
+                                                    </template>
+                                                </select>
+                                            </label>
                                             <p class="mt-1 text-xs text-gray-500" x-text="'所属目录：' + (group.target_folder || '未分组')"></p>
                                         </div>
                                         <span class="text-xs text-gray-500" x-text="group.mangas.length + ' 本'"></span>
@@ -1040,7 +1050,7 @@
                                             </div>
                                         </template>
                                     </div>
-                                    <div x-show="group.existing_series_id" class="mt-2 pt-2 border-t border-blue-200">
+                                    <div x-show="group.existing_series_id || group.existing_series_candidates.length > 1" class="mt-2 pt-2 border-t border-blue-200">
                                         <label class="flex items-center gap-2 text-xs text-blue-600">
                                             <input type="checkbox" x-model="group.add_to_existing" :disabled="applyingSeries" class="rounded">
                                             加入同目录已有系列；取消勾选可填写新系列名称

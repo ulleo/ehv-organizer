@@ -10,8 +10,9 @@ from pydantic import BaseModel, field_validator
 from sqlalchemy.orm import Session, selectinload
 
 from ..models import Manga, Series, manga_series
-from ..packer import mark_stale, sp_label
+from ..packer import _series_info, mark_stale, sp_label
 from ..organizer import clear_standalone_specials
+from ..series_detector import matching_series
 from .dependencies import get_db_session
 
 
@@ -110,6 +111,11 @@ class DetectedManga(BaseModel):
     part: str | None = None
 
 
+class SeriesCandidate(BaseModel):
+    id: int
+    name: str
+
+
 class DetectedSeriesGroup(BaseModel):
     """A detected series with its manga."""
     series_name: str
@@ -117,6 +123,7 @@ class DetectedSeriesGroup(BaseModel):
     existing_series_id: int | None = None  # If matched to an existing series
     target_folder: str | None = None
     existing_series_name: str | None = None
+    existing_series_candidates: list[SeriesCandidate] = []
 
 
 class DetectSeriesResponse(BaseModel):
@@ -152,6 +159,8 @@ class ApplySeriesItem(BaseModel):
     mangas: list[ApplySeriesManga]
     existing_series_id: int | None = None
     target_folder: str | None = None
+    detected_name: str | None = None
+    candidate_ids: set[int] | None = None
 
     @field_validator('name')
     @classmethod
@@ -183,8 +192,19 @@ def _series_folders(series: Series) -> set[str | None]:
     return {series.target_folder}
 
 
-def _series_in_folder(series: Series, folder: str | None) -> bool:
-    return _series_folders(series) == {folder}
+def _series_folder(series: Series) -> str | None:
+    folders = _series_folders(series)
+    return next(iter(folders)) if len(folders) == 1 else None
+
+
+def _series_by_folder(session: Session) -> dict[str | None, list[dict]]:
+    """Detection and confirmation both exclude cross-directory series."""
+    grouped = defaultdict(list)
+    for series in session.query(Series).options(selectinload(Series.mangas).load_only(Manga.target_folder)):
+        folders = _series_folders(series)
+        if len(folders) == 1:
+            grouped[next(iter(folders))].append({'id': series.id, 'name': series.name})
+    return grouped
 
 
 def _name_conflicts(session: Session, name: str, folders: set[str | None],
@@ -205,7 +225,7 @@ def create_series_router() -> APIRouter:
     ):
         """List all series."""
         try:
-            series_list = session.query(Series).all()
+            series_list = session.query(Series).options(selectinload(Series.mangas)).all()
             result = []
             for s in series_list:
                 result.append(SeriesOut(
@@ -213,7 +233,7 @@ def create_series_router() -> APIRouter:
                     name=s.name,
                     description=s.description,
                     manga_count=len(s.mangas),
-                    target_folder=s.target_folder,
+                    target_folder=_series_folder(s),
                 ))
             return result
         finally:
@@ -259,7 +279,7 @@ def create_series_router() -> APIRouter:
                 name=series.name,
                 description=series.description,
                 manga_count=len(series.mangas),
-                target_folder=series.target_folder,
+                target_folder=_series_folder(series),
             )
         except HTTPException:
             raise
@@ -321,7 +341,7 @@ def create_series_router() -> APIRouter:
                 description=series.description,
                 manga_count=len(mangas),
                 mangas=mangas,
-                target_folder=series.target_folder,
+                target_folder=_series_folder(series),
             )
         except HTTPException:
             raise
@@ -361,7 +381,7 @@ def create_series_router() -> APIRouter:
                 name=series.name,
                 description=series.description,
                 manga_count=len(series.mangas),
-                target_folder=series.target_folder,
+                target_folder=_series_folder(series),
             )
         except HTTPException:
             raise
@@ -500,34 +520,47 @@ def create_series_router() -> APIRouter:
             if not series:
                 raise HTTPException(status_code=404, detail="Series not found")
 
-            # Capture current chapters — a chapter change alters both the
-            # CBZ filename and ComicInfo Number (for specials the chapter
-            # doubles as the SP number); sort_order doesn't pack
+            # A legacy multi-series member can switch its packed series
+            # when only sort_order changes. Use the packer's tie-breaker.
             current = {
-                row.manga_gid: row.chapter
+                row.manga_gid: row
                 for row in session.execute(
                     manga_series.select().where(manga_series.c.series_id == series_id)
                 ).fetchall()
             }
+            reordered = [
+                item.gid for item in req.manga_order
+                if item.gid in current and 'sort_order' in item.model_fields_set
+                and current[item.gid].sort_order != item.sort_order
+            ]
+            before = {
+                manga: _series_info(session, manga)
+                for manga in session.query(Manga).filter(
+                    Manga.gid.in_(reordered), Manga.status == 'packed',
+                    Manga.series.any(Series.id != series_id),
+                )
+            }
 
-            # Update sort_order for each manga
-            changed_gids = []
+            # A chapter edit must not reorder the series, or vice versa.
+            changed_gids = set()
             for item in req.manga_order:
-                stmt = (
+                changes = item.model_dump(exclude_unset=True, exclude={'gid'})
+                if item.gid not in current or not changes:
+                    continue
+                session.execute(
                     manga_series.update()
                     .where(
                         (manga_series.c.manga_gid == item.gid) &
                         (manga_series.c.series_id == series_id)
                     )
-                    .values(
-                        sort_order=item.sort_order,
-                        chapter=item.chapter,
-                    )
+                    .values(**changes)
                 )
-                session.execute(stmt)
-                if current.get(item.gid) != item.chapter:
-                    changed_gids.append(item.gid)
+                if 'chapter' in changes and current[item.gid].chapter != item.chapter:
+                    changed_gids.add(item.gid)
 
+            for manga, previous in before.items():
+                if _series_info(session, manga) != previous:
+                    changed_gids.add(manga.gid)
             mark_stale(session, *changed_gids)
 
             session.commit()
@@ -555,7 +588,7 @@ def create_series_router() -> APIRouter:
             from ..series_detector import DetectionResult, detect_series as _detect_series
 
             # Get existing series list
-            existing_series = session.query(Series).options(selectinload(Series.mangas)).all()
+            existing_series = _series_by_folder(session)
 
             # Get manga GIDs that are already in a series
             manga_in_series = set()
@@ -578,8 +611,7 @@ def create_series_router() -> APIRouter:
             for folder, mangas in mangas_by_folder.items():
                 scoped = _detect_series(
                     mangas,
-                    existing_series=[{'id': s.id, 'name': s.name} for s in existing_series
-                                     if _series_in_folder(s, folder)],
+                    existing_series=existing_series[folder],
                     manga_in_series=manga_in_series,
                 )
                 result.series_groups.extend(scoped.series_groups)
@@ -602,8 +634,9 @@ def create_series_router() -> APIRouter:
                         ],
                         existing_series_id=group.existing_series_id,
                         target_folder=folder,
-                        existing_series_name=next((s.name for s in existing_series
-                                                   if s.id == group.existing_series_id), None),
+                        existing_series_name=(group.existing_series_candidates[0]['name']
+                                              if group.existing_series_id is not None else None),
+                        existing_series_candidates=group.existing_series_candidates,
                     )
                     for group, folder in zip(result.series_groups, group_folders)
                 ],
@@ -645,6 +678,9 @@ def create_series_router() -> APIRouter:
             created = 0
             linked = 0
             linked_gids = []
+            # Compare against the preview before this batch creates any new series.
+            existing_series = (_series_by_folder(session)
+                               if any(item.existing_series_id is not None for item in req.series) else {})
 
             for series_item in req.series:
                 members = [session.get(Manga, item.gid) for item in series_item.mangas]
@@ -659,8 +695,17 @@ def create_series_router() -> APIRouter:
                     raise HTTPException(status_code=409, detail="漫画目录已改变，请重新检测")
                 if series_item.existing_series_id is not None:
                     series = session.get(Series, series_item.existing_series_id)
-                    if series is None or not _series_in_folder(series, folder):
+                    if series is None or _series_folders(series) != {folder}:
                         raise HTTPException(status_code=409, detail="已有系列不属于当前目录，请重新检测")
+                    candidates = matching_series(
+                        series_item.detected_name or series.name, existing_series[folder],
+                    )
+                    current_ids = {candidate['id'] for candidate in candidates}
+                    # Older previews could only express a unique match.
+                    preview_ids = series_item.candidate_ids if series_item.candidate_ids is not None else {series.id}
+                    if (series.id not in current_ids or preview_ids != current_ids
+                            or (series_item.detected_name is not None and series.name.strip() != series_item.name)):
+                        raise HTTPException(status_code=409, detail="候选系列已变化，请重新检测并选择系列")
                 else:
                     if _name_conflicts(session, series_item.name, {folder}):
                         raise HTTPException(status_code=409, detail="该目录下已有同名系列，请修改名称或选择加入已有系列")

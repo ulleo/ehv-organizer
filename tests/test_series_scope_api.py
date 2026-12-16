@@ -161,3 +161,135 @@ async def test_same_directory_name_collision_requires_explicit_join_and_stales_o
     detail = (await client.get('/api/manga/ehv:2')).json()
     assert detail['status'] == 'organized'
     assert detail['packed_path'] == 'Artist A/Old.cbz'
+
+
+@pytest.mark.anyio
+async def test_series_folder_follows_members_and_falls_back_only_when_empty(client, db_session):
+    seed_manga(db_session, 'ehv:1', 'Artist A', 1)
+    seed_manga(db_session, 'ehv:2', 'Artist B', 2)
+    created = await client.post('/api/series', json={
+        'name': 'Story', 'target_folder': 'Artist A', 'manga_gids': ['ehv:1', 'ehv:2'],
+    })
+    series_path = f"/api/series/{created.json()['id']}"
+
+    async def check_folder(expected):
+        assert (await client.get(series_path)).json()['target_folder'] == expected
+        assert (await client.get('/api/series')).json()[0]['target_folder'] == expected
+
+    await check_folder(None)  # Manually managed cross-directory series.
+    await client.post('/api/manga/ehv:1/move', json={'target_folder': 'Artist B'})
+    await check_folder('Artist B')
+    for gid in ['ehv:1', 'ehv:2']:
+        await client.delete(f'{series_path}/manga/{gid}')
+    await check_folder('Artist A')
+
+
+@pytest.mark.anyio
+async def test_move_creates_ambiguous_matches_requiring_fresh_choice_or_new_name(client, db_session):
+    ids = []
+    for gid, folder in [('ehv:1', 'Artist A'), ('ehv:2', 'Artist B')]:
+        seed_manga(db_session, gid, folder, 1)
+        created = await client.post('/api/series', json={
+            'name': 'Shared Story', 'target_folder': folder, 'manga_gids': [gid],
+        })
+        ids.append(created.json()['id'])
+    for chapter in (3, 4):
+        seed_manga(db_session, f'ehv:{chapter}', 'Artist B', chapter)
+
+    async def detect():
+        result = await client.post('/api/series/detect', json={'gids': ['ehv:3']})
+        return result.json()['series_groups'][0]
+
+    old = await detect()
+    assert old['existing_series_id'] == ids[1]
+    await client.post('/api/manga/ehv:1/move', json={'target_folder': 'Artist B'})
+    join = {'name': old['existing_series_name'], 'existing_series_id': old['existing_series_id'],
+            'target_folder': 'Artist B', 'mangas': [{'gid': 'ehv:3'}]}
+    new = {'name': 'Renamed', 'target_folder': 'Artist B', 'mangas': [{'gid': 'ehv:4'}]}
+    stale = await client.post('/api/series/apply', json={'series': [new, join]})
+    assert stale.status_code == 409
+    assert len((await client.get('/api/series')).json()) == 2
+
+    group = await detect()
+    assert group['existing_series_id'] is None
+    assert group['existing_series_name'] is None
+    assert sorted(item['id'] for item in group['existing_series_candidates']) == ids
+    join.update(detected_name=group['series_name'], candidate_ids=ids)
+    chosen = await client.post('/api/series/apply', json={'series': [new, join]})
+    assert chosen.json() == {'created': 1, 'linked': 2}
+    for series_id, expected in zip(ids, [{'ehv:1'}, {'ehv:2', 'ehv:3'}]):
+        detail = (await client.get(f'/api/series/{series_id}')).json()
+        assert {m['gid'] for m in detail['mangas']} == expected
+
+
+@pytest.mark.anyio
+async def test_prefix_candidates_are_rechecked_even_when_chosen_id_is_still_valid(client, db_session):
+    for chapter in range(1, 5):
+        seed_manga(db_session, f'ehv:{chapter}', 'A', chapter)
+    ids = []
+    for i in (1, 2):
+        created = await client.post('/api/series', json={
+            'name': f'Shared Story Vol.{i}', 'manga_gids': [f'ehv:{i}'],
+        })
+        ids.append(created.json()['id'])
+    detection = await client.post('/api/series/detect', json={'gids': ['ehv:3', 'ehv:4']})
+    group = detection.json()['series_groups'][0]
+    assert group['existing_series_id'] is None
+    assert {s['id'] for s in group['existing_series_candidates']} == set(ids)
+    join = {'name': 'Shared Story Vol.1', 'existing_series_id': ids[0], 'target_folder': 'A',
+            'detected_name': group['series_name'], 'candidate_ids': ids,
+            'mangas': [{'gid': 'ehv:3'}, {'gid': 'ehv:4'}]}
+    await client.post('/api/manga/ehv:2/move', json={'target_folder': 'B'})
+    assert (await client.post('/api/series/apply', json={'series': [join]})).status_code == 409
+    join['candidate_ids'] = [ids[0]]
+    assert (await client.post('/api/series/apply', json={'series': [join]})).json() == {
+        'created': 0, 'linked': 2,
+    }
+
+
+@pytest.mark.anyio
+async def test_sort_only_change_stales_packed_manga_only_when_selected_series_changes(client, db_session):
+    seed_manga(db_session, 'ehv:1', 'Artist A', 1)
+    manga = db_session.get(Manga, 'ehv:1')
+    manga.status = 'packed'
+    manga.packed_path = 'Artist A/First/1.cbz'
+    first, second = Series(name='First'), Series(name='Second')
+    db_session.add_all([first, second])
+    db_session.flush()
+    for series, order in [(first, 0), (second, 2)]:
+        db_session.execute(manga_series.insert().values(
+            manga_gid=manga.gid, series_id=series.id, chapter='1', sort_order=order))
+    db_session.commit()
+
+    for order, expected in [(2, 'packed'), (3, 'organized')]:
+        response = await client.put(f'/api/series/{first.id}/reorder', json={
+            'manga_order': [{'gid': manga.gid, 'chapter': '1', 'sort_order': order}],
+        })
+        assert response.status_code == 200
+        detail = (await client.get(f'/api/manga/{manga.gid}')).json()
+        assert detail['status'] == expected
+        assert detail['packed_path'] == 'Artist A/First/1.cbz'
+
+
+@pytest.mark.anyio
+async def test_reorder_preserves_omitted_chapter_and_allows_explicit_clear(client, db_session):
+    seed_manga(db_session, 'ehv:1', 'Artist A', 1)
+    manga = db_session.get(Manga, 'ehv:1')
+    manga.status = 'packed'
+    manga.packed_path = 'Artist A/Story/1.cbz'
+    series = Series(name='Story')
+    db_session.add(series)
+    db_session.flush()
+    db_session.execute(manga_series.insert().values(
+        manga_gid=manga.gid, series_id=series.id, chapter='1'))
+    db_session.commit()
+    for updates, chapter, status in [({'sort_order': 2}, '1', 'packed'), ({'chapter': None}, None, 'organized')]:
+        response = await client.put(f'/api/series/{series.id}/reorder', json={
+            'manga_order': [{'gid': manga.gid, **updates}],
+        })
+        assert response.status_code == 200
+        detail = (await client.get(f'/api/manga/{manga.gid}')).json()
+        assert detail['series'][0]['chapter'] == chapter
+        assert detail['status'] == status
+        members = (await client.get(f'/api/series/{series.id}')).json()['mangas']
+        assert members[0]['sort_order'] == 2

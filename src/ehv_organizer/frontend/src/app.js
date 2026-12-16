@@ -1949,13 +1949,15 @@ export function app() {
         },
 
         async updateMangaChapter(seriesId, chapter) {
+            if (!this.selectedManga) return;
+            const gid = this.selectedManga.gid;
             try {
                 const chapterValue = chapter === '' ? null : chapter;
                 await API.reorderMangaInSeries(seriesId, [{
-                    gid: this.selectedManga.gid,
+                    gid,
                     chapter: chapterValue,
-                    sort_order: 0,
                 }]);
+                await Promise.all([this.refreshMangaStatus(gid), this.loadTreeData(), this.updateStats()]);
                 this.showToast('章节编号已更新', 'success');
                 // Reload series detail if viewing
                 if (this.selectedSeries) {
@@ -1980,11 +1982,17 @@ export function app() {
 
             try {
                 const result = await API.detectSeries(gids);
-                // Add add_to_existing flag for UI
-                this.detectedSeries = result.series_groups.map(group => ({
-                    ...group,
-                    add_to_existing: !!group.existing_series_id,
-                }));
+                this.detectedSeries = result.series_groups.map(group => {
+                    const candidates = group.existing_series_candidates ?? (group.existing_series_id
+                        ? [{ id: group.existing_series_id, name: group.existing_series_name }]
+                        : []);
+                    return {
+                        ...group,
+                        detected_name: group.series_name,
+                        existing_series_candidates: candidates,
+                        add_to_existing: candidates.length > 0,
+                    };
+                });
                 this.detectedSingleWorks = result.single_works;
                 this.showSeriesDetectionDialog = true;
             } catch (e) {
@@ -1999,13 +2007,20 @@ export function app() {
             this.applyingSeries = true;
             try {
                 const series = this.detectedSeries.map(group => {
-                    const joinExisting = !!(group.existing_series_id && group.add_to_existing);
-                    const name = (joinExisting ? group.existing_series_name : group.series_name)?.trim();
+                    const candidates = group.existing_series_candidates;
+                    const selected = group.add_to_existing
+                        ? candidates.find(item => item.id === group.existing_series_id) : null;
+                    if (group.add_to_existing && !selected) {
+                        throw new Error('请按 ID 选择要加入的系列，或取消勾选后改名新建');
+                    }
+                    const name = (selected?.name ?? group.series_name)?.trim();
                     if (!name || name.length > 256) throw new Error('系列名称须为 1–256 个字符');
                     return {
                         name,
                         target_folder: group.target_folder,
-                        existing_series_id: joinExisting ? group.existing_series_id : null,
+                        existing_series_id: selected?.id ?? null,
+                        detected_name: selected ? group.detected_name : undefined,
+                        candidate_ids: selected ? candidates.map(item => item.id) : undefined,
                         mangas: group.mangas.map((m, i) => ({
                             gid: m.gid, chapter: m.part || null, sort_order: i,
                         })),
@@ -2015,7 +2030,7 @@ export function app() {
 
                 this.showToast(`已创建 ${created} 个系列，关联 ${linked} 本漫画`, 'success');
                 this.showSeriesDetectionDialog = false;
-                await this.loadTreeData();
+                await Promise.all([this.loadTreeData(), this.updateStats()]);
             } catch (e) {
                 this.showToast('应用系列失败: ' + e.message, 'error');
             } finally {
