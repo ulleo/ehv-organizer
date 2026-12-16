@@ -14,11 +14,11 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import zipfile
 import zlib
 from copy import copy
 from dataclasses import dataclass, field
+from lzma import LZMAError
 from pathlib import Path
 from typing import Any
 from unicodedata import normalize
@@ -231,15 +231,43 @@ class LibraryPaths:
         return resolved
 
     def claim(self, gid: str, rel: str, previous: str | None = None) -> None:
-        if previous:
-            self.owners.get(self.key(self.root / previous), set()).discard(gid)
-        self.owners.setdefault(self.key(self.root / rel), set()).add(gid)
+        try:
+            if previous:
+                self.owners.get(self.key(self.root / previous), set()).discard(gid)
+            self.owners.setdefault(self.key(self.root / rel), set()).add(gid)
+        except (OSError, RuntimeError, ValueError):
+            # A cyclic link cannot be a usable destination. Reject that item
+            # in allows(), without preventing unrelated records from packing.
+            return
+
+    def still_available(self, session: Session, manga: Manga, rel: str) -> bool:
+        """Repeat the ownership check under the writer lock, including new reservations."""
+        if not self.allows(manga, rel):
+            return False
+        target = self.key(self.root / rel)
+        reservations = session.query(Manga.packed_path).filter(
+            Manga.gid != manga.gid, Manga.packed_path.isnot(None),
+        )
+        for (other,) in reservations:
+            # Resolve aliases only for matching filenames. Library paths
+            # permit directory aliases, but never a symlink as the file.
+            name = other.rsplit(os.sep, 1)[-1]
+            if self.ignore_case:
+                name = normalize("NFC", name).casefold()
+            if name != target.name:
+                continue
+            try:
+                if self.key(self.root / other) == target:
+                    return False
+            except (OSError, RuntimeError, ValueError):
+                continue
+        return True
 
     def allows(self, manga: Manga, rel: str) -> bool:
         path = self.root / rel
-        if Path(rel).is_absolute() or ".." in Path(rel).parts or path.is_symlink():
-            return False
         try:
+            if Path(rel).is_absolute() or ".." in Path(rel).parts or path.is_symlink():
+                return False
             key = self.key(path)
             if not key.is_relative_to(self.key(self.root)):
                 return False
@@ -247,7 +275,7 @@ class LibraryPaths:
                 return False
             if manga.source_path and key.is_relative_to(self.key(Path(manga.source_path))):
                 return False
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, ValueError):
             return False
         return not self.owners.get(key, set()).difference({manga.gid})
 
@@ -273,7 +301,7 @@ def _can_use_path(paths: LibraryPaths, manga: Manga, rel: str) -> bool:
                         return False
                     known = known or gid == manga.gid
     except (OSError, zipfile.BadZipFile, ET.ParseError, LookupError, ValueError, RuntimeError,
-            EOFError, zlib.error):
+            EOFError, zlib.error, LZMAError):
         return False
     return known
 
@@ -473,10 +501,10 @@ def packed_problem(session: Session, manga: Manga, root: Path | LibraryPaths) ->
     paths = root if isinstance(root, LibraryPaths) else LibraryPaths(session, root)
     root = paths.root
     rel = manga.packed_path
+    if rel and not paths.allows(manga, rel):
+        return "CBZ 路径不安全或被其他记录占用"
     if not rel or not (root / rel).is_file():
         return "CBZ 不存在"
-    if not paths.allows(manga, rel):
-        return "CBZ 路径不安全或被其他记录占用"
     if (not manga.target_folder or manga.target_folder == "_unknown"
             or rel not in _path_candidates(session, manga)):
         return "CBZ 路径与当前整理结果不一致"
@@ -492,7 +520,7 @@ def packed_problem(session: Session, manga: Manga, root: Path | LibraryPaths) ->
         if stored != build_comicinfo(session, manga):
             return "ComicInfo 与当前数据库不一致"
     except (OSError, zipfile.BadZipFile, KeyError, ValueError, RuntimeError,
-            EOFError, zlib.error) as exc:
+            EOFError, zlib.error, LZMAError) as exc:
         return f"CBZ 元数据无法读取：{exc}"
     return None
 
@@ -512,20 +540,26 @@ def _prune_empty_parents(directory: Path, stop_at: Path) -> None:
         directory = directory.parent
 
 
-def _backup_target(dest: Path) -> Path | None:
-    """Keep an existing target recoverable until SQLite accepts the new path."""
-    if not dest.exists():
-        return None
-    backup = dest.with_name(f".ehv-{uuid4().hex}.bak")
+def _link_exclusive(source: Path, dest: Path) -> None:
+    """Publish without ever replacing a file that arrived under this name."""
     try:
-        os.link(dest, backup)
+        os.link(source, dest)
+    except FileExistsError as exc:
+        raise FileExistsError("打包期间同名文件已出现，保留现有文件") from exc
+    except OSError as exc:
+        raise OSError(f"书库无法通过硬链接安全写入文件：{exc}") from exc
+
+
+def _move_aside(dest: Path, tmp: Path) -> Path:
+    # Reserve a private name and verify hard-link support before touching
+    # the old file. Inspect the file actually moved, not just a prior stat.
+    backup = dest.with_name(f".ehv-{uuid4().hex}.bak")
+    _link_exclusive(tmp, backup)
+    try:
+        os.replace(dest, backup)
     except OSError:
-        # Some library volumes do not support hard links.
-        try:
-            shutil.copy2(dest, backup)
-        except OSError:
-            backup.unlink(missing_ok=True)
-            raise
+        backup.unlink(missing_ok=True)
+        raise
     return backup
 
 
@@ -545,6 +579,10 @@ def _cleanup_after_commit(
         result.skipped.append(f"旧件清理失败：{previous.relative_to(root)}（{exc}）")
 
 
+_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif", ".jxl",
+                     ".tif", ".tiff", ".heic", ".heif", ".apng"}
+
+
 def _write_archive(manga: Manga, tmp: Path, old: Path | None, xml: bytes) -> PackResult:
     """Prepare a complete, unpublished archive. An empty directory isn't a source."""
     result = PackResult(gid=manga.gid, success=True)
@@ -560,6 +598,15 @@ def _write_archive(manga: Manga, tmp: Path, old: Path | None, xml: bytes) -> Pac
                 result.skipped.append(f"保留元数据文件跳过: {entry.name}")
             elif entry.is_file():
                 files.append(entry)
+
+    # A download can contain only a sidecar after its pages disappeared.
+    # Keep the complete old payload in that case, just as for an empty source.
+    if old and files and not any(f.suffix.casefold() in _IMAGE_EXTENSIONS for f in files):
+        with zipfile.ZipFile(old) as previous:
+            if any(not info.is_dir() and Path(info.filename).suffix.casefold() in _IMAGE_EXTENSIONS
+                   for info in previous.infolist()):
+                files.clear()
+                result.skipped.append("源目录未找到图片，已沿用旧 CBZ 内容")
 
     # Store already compressed images verbatim. Only the generated XML is deflated.
     with zipfile.ZipFile(tmp, "x", zipfile.ZIP_STORED) as archive:
@@ -599,7 +646,7 @@ def _lock_and_verify(session: Session, manga: Manga, paths: LibraryPaths, rel: s
             or rel not in _path_candidates(session, current)
             or build_comicinfo(session, current) != xml):
         raise ValueError("打包期间整理信息已变化，请重新打包")
-    if not paths.allows(current, rel):
+    if not paths.still_available(session, current, rel):
         raise ValueError("书库路径已变化，已停止写入")
     return current
 
@@ -649,34 +696,27 @@ def _pack_record(session: Session, manga: Manga, paths: LibraryPaths) -> PackRes
             raise ValueError(f"名称冲突：旧 CBZ 归属不明或 GID 不一致，保留原文件：{old_rel}")
 
         rel, expected = _resolve_rel_path(session, manga, paths)
-        dest = root / rel
+        dest = (root / rel).resolve()
         xml = build_comicinfo(session, manga)
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_name(f".ehv-{uuid4().hex}.tmp")
-        result = _write_archive(manga, tmp, old, xml)
+        result = _write_archive(manga, tmp, old if old_version else None, xml)
         manga = _lock_and_verify(session, manga, paths, rel, xml, original)
 
-        if old_version and _file_version(old) != old_version:
+        if (root / rel).resolve() != dest:
+            raise ValueError("打包期间目标目录已变化，请核对后重试")
+        if old and _file_version(old) != old_version:
             raise ValueError("打包期间旧 CBZ 已变化，请核对后重试")
         prepared = _file_version(tmp)
         if prepared is None:
             raise ValueError("打包临时文件已消失")
-        if expected is None:
-            # A same-volume link publishes the entire ZIP atomically and fails
-            # with EEXIST if anyone took this name while the ZIP was built.
-            try:
-                os.link(tmp, dest)
-            except FileExistsError as exc:
-                raise ValueError("打包期间同名文件已出现，保留现有文件") from exc
-            except OSError as exc:
-                raise OSError(f"书库无法通过硬链接安全写入新文件：{exc}") from exc
-        else:
+        if expected is not None:
             if _file_version(dest) != expected:
                 raise ValueError("打包目标已变化，保留现有文件")
-            backup = _backup_target(dest)
-            if not backup or _file_version(dest) != expected:
+            backup = _move_aside(dest, tmp)
+            if _file_version(backup) != expected:
                 raise ValueError("打包目标已变化，保留现有文件")
-            os.replace(tmp, dest)
+        _link_exclusive(tmp, dest)
         published = prepared
         if _file_version(dest) != published:
             raise ValueError("打包目标已被替换，未更新入库状态")
@@ -687,15 +727,13 @@ def _pack_record(session: Session, manga: Manga, paths: LibraryPaths) -> PackRes
         session.rollback()
         message = f"打包失败: {exc}"
         try:
-            if published is None:
-                if backup:
-                    backup.unlink(missing_ok=True)
-            elif _file_version(dest) not in (None, published):
-                raise OSError(f"打包目标已被替换，未覆盖：{rel}")
-            elif backup:
-                os.replace(backup, dest)
-            else:
+            if published:
+                if _file_version(dest) not in (None, published):
+                    raise OSError(f"打包目标已被替换，未覆盖：{rel}")
                 dest.unlink(missing_ok=True)
+            if backup:
+                _link_exclusive(backup, dest)
+                backup.unlink()
         except OSError as rollback_error:
             message += f"；请检查文件 {(backup or dest).relative_to(root)}：{rollback_error}"
         result = PackResult(gid=gid, success=False, error=message)
@@ -713,6 +751,31 @@ def _pack_record(session: Session, manga: Manga, paths: LibraryPaths) -> PackRes
                 result.error += f"；{note}"
     if not result.success:
         return result
+
+    # SQLite committed, but an external writer may have replaced or removed
+    # the publication during commit. Never discard the last usable archive.
+    try:
+        if _file_version(dest) != published or (root / rel).resolve() != dest:
+            recovery = old_rel
+            if backup and (not old_version or _file_version(old) != old_version):
+                recovery = str(backup.relative_to(root))
+            begin_immediate(session)
+            session.expire_all()
+            current = session.get(Manga, gid)
+            if current and current.packed_path == rel:
+                current.packed_path = recovery
+                if current.status == "packed":
+                    current.status = "organized"
+            session.commit()
+            if recovery:
+                paths.claim(gid, recovery, old_rel)
+            detail = f"；保留原包供重试：{recovery}" if recovery else ""
+            return PackResult(gid=gid, success=False, error=f"提交期间目标文件已变化{detail}")
+    except Exception as exc:
+        session.rollback()
+        retained = [str(p.relative_to(root)) for p in (old, backup) if p is not None]
+        detail = f"；请核对：{', '.join(retained)}" if retained else ""
+        return PackResult(gid=gid, success=False, error=f"提交后复核失败：{exc}{detail}")
 
     if backup:
         try:
