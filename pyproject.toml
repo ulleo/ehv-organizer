@@ -1,0 +1,36 @@
+[project]
+name = "ehv-organizer"
+version = "0.1.0"
+description = "EHV 漫画整理系统 - 可视化漫画管理、分类和打包工具"
+readme = "README.md"
+authors = [
+    { name = "ulleo", email = "18374182+ulleo@users.noreply.github.com" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.34.0",
+    "sqlalchemy>=2.0.0",
+    "pyyaml>=6.0",
+    "pydantic>=2.0.0",
+    "requests>=2.31.0",
+    "beautifulsoup4>=4.12.0",
+]
+
+[project.scripts]
+ehv-organizer = "ehv_organizer:main"
+
+[build-system]
+requires = ["uv_build>=0.12.5,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-anyio>=0.0.0",
+    "httpx>=0.27.0",
+    "anyio>=4.0.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

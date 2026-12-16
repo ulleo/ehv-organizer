@@ -1,0 +1,152 @@
+/* Main styles for EHV Organizer */
+
+/* Smooth transitions for sidebar buttons */
+aside button {
+    transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+/* Tree view item transitions */
+#manga-tree > div {
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+/* SortableJS ghost class */
+.sortable-ghost {
+    opacity: 0.5;
+    background-color: #dbeafe !important;
+}
+
+/* SortableJS drag class */
+.sortable-drag {
+    box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+}
+
+/* Scrollbar styling */
+::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+}
+
+::-webkit-scrollbar-track {
+    background: #f1f1f1;
+    border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb {
+    background: #c1c1c1;
+    border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+    background: #a1a1a1;
+}
+
+/* Chat messages scroll behavior */
+#chat-messages {
+    scroll-behavior: smooth;
+}
+
+/* Editor textarea monospace font */
+textarea[ x-model="yamlContent"] {
+    font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', 'Consolas', 'source-code-pro', monospace;
+    font-size: 13px;
+    line-height: 1.5;
+    tab-size: 2;
+}
+
+/* Status badge animations */
+@keyframes pulse-status {
+    0%, 100% {
+        opacity: 1;
+    }
+    50% {
+        opacity: 0.7;
+    }
+}
+
+/* Loading state */
+.loading {
+    animation: pulse-status 1.5s ease-in-out infinite;
+}
+
+/* Empty state styling */
+.empty-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 2rem;
+    color: #9ca3af;
+}
+
+.empty-state-icon {
+    font-size: 3rem;
+    margin-bottom: 0.5rem;
+}
+
+/* Table row hover effect */
+tbody tr {
+    transition: background-color 0.15s ease;
+}
+
+/* Button active state */
+button:active {
+    transform: scale(0.98);
+}
+
+/* Focus ring for inputs */
+input:focus,
+select:focus,
+textarea:focus {
+    outline: none;
+}
+
+/* Toast animation */
+@keyframes slide-in {
+    from {
+        transform: translateY(100%);
+        opacity: 0;
+    }
+    to {
+        transform: translateY(0);
+        opacity: 1;
+    }
+}
+
+/* Responsive adjustments */
+@media (max-width: 1024px) {
+    .w-96 {
+        width: 20rem;
+    }
+
+    .w-80 {
+        width: 18rem;
+    }
+}
+
+@media (max-width: 768px) {
+    aside {
+        width: 4rem !important;
+    }
+
+    aside .p-4,
+    aside .p-3 {
+        padding: 0.5rem;
+    }
+
+    aside h1 {
+        font-size: 0.875rem;
+    }
+
+    aside p {
+        display: none;
+    }
+
+    aside button span:first-child {
+        margin-right: 0;
+    }
+
+    aside button span:last-child {
+        display: none;
+    }
+}

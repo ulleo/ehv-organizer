@@ -1,0 +1,53 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Data (runtime generated)
+data/
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
+*.cbz
+cookie.txt
+tag_translations.json
+
+# Local settings and work notes
+.env
+.env.*
+!.env.example
+.claude/settings.local.json
+.scratch/
+
+# Node.js
+node_modules/
+
+# Frontend build output
+src/ehv_organizer/static/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# local runtime config (moved to data/)
+/config.yaml

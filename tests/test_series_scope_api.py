@@ -1,0 +1,163 @@
+"""Series detection and confirmation stay inside the selected artist directory."""
+
+import pytest
+
+from ehv_organizer.models import Manga, Series, manga_series
+
+
+def seed_manga(session, gid, folder, chapter):
+    session.add(Manga(gid=gid, title=f'Shared Story Ch.{chapter}',
+                      target_folder=folder, source_path='', status='organized'))
+    session.commit()
+
+
+@pytest.mark.anyio
+async def test_detection_matches_existing_series_only_in_its_directory(client, db_session):
+    for gid, folder, chapter in [('ehv:1', 'Artist A', 1), ('ehv:2', 'Artist A', 2),
+                                 ('ehv:3', 'Artist B', 1), ('ehv:4', 'Artist B', 2)]:
+        seed_manga(db_session, gid, folder, chapter)
+    existing = Series(name='Shared Story')  # Legacy series has no stored folder.
+    db_session.add(existing)
+    db_session.flush()
+    db_session.execute(manga_series.insert().values(
+        manga_gid='ehv:1', series_id=existing.id, chapter='1'))
+    db_session.commit()
+
+    response = await client.post('/api/series/detect', json={'gids':['ehv:2', 'ehv:3', 'ehv:4']})
+    assert response.status_code == 200
+    groups = response.json()['series_groups']
+    assert len(groups) == 2
+    by_folder = {group['target_folder']: group for group in groups}
+    assert by_folder['Artist A']['existing_series_id'] == existing.id
+    assert [m['gid'] for m in by_folder['Artist A']['mangas']] == ['ehv:2']
+    assert by_folder['Artist B']['existing_series_id'] is None
+    assert [m['gid'] for m in by_folder['Artist B']['mangas']] == ['ehv:3', 'ehv:4']
+
+
+@pytest.mark.anyio
+async def test_apply_creates_independent_same_named_series_in_different_directories(client, db_session):
+    seed_manga(db_session, 'ehv:1', 'Artist A', 1)
+    seed_manga(db_session, 'ehv:2', 'Artist B', 1)
+    for gid in ['ehv:1', 'ehv:2']:
+        response = await client.post('/api/series/apply', json={'series':[
+            {'name':'Shared Story', 'mangas':[{'gid':gid, 'chapter':'1'}]}]})
+        assert response.status_code == 200, response.text
+        assert response.json() == {'created':1, 'linked':1}
+    series = (await client.get('/api/series')).json()
+    assert len(series) == 2
+    assert {s['target_folder'] for s in series} == {'Artist A', 'Artist B'}
+    for item in series:
+        detail = (await client.get(f"/api/series/{item['id']}")).json()
+        expected = 'ehv:1' if item['target_folder'] == 'Artist A' else 'ehv:2'
+        assert [m['gid'] for m in detail['mangas']] == [expected]
+
+
+@pytest.mark.anyio
+async def test_confirmation_checks_existing_series_scope_and_keeps_name(client, db_session):
+    for gid, folder in [('ehv:1', 'Artist A'), ('ehv:2', 'Artist A'), ('ehv:3', 'Artist B')]:
+        seed_manga(db_session, gid, folder, 1)
+    created = await client.post('/api/series', json={'name':'Shared Story', 'manga_gids':['ehv:1']})
+    series_id = created.json()['id']
+    for gid, expected in [('ehv:3', 409), ('ehv:2', 200)]:
+        response = await client.post('/api/series/apply', json={'series':[
+            {'name':'Shared Story', 'existing_series_id':series_id,
+             'mangas':[{'gid':gid, 'chapter':'2'}]}]})
+        assert response.status_code == expected, response.text
+    detail = (await client.get(f'/api/series/{series_id}')).json()
+    assert detail['name'] == 'Shared Story'
+    assert {m['gid'] for m in detail['mangas']} == {'ehv:1', 'ehv:2'}
+
+
+@pytest.mark.anyio
+async def test_new_series_uses_edited_name_and_rejects_blank_without_partial_writes(client, db_session):
+    seed_manga(db_session, 'ehv:1', 'Artist A', 1)
+    seed_manga(db_session, 'ehv:2', 'Artist A', 2)
+    response = await client.post('/api/series/apply', json={'series':[
+        {'name':'New Name', 'mangas':[{'gid':'ehv:1'}]},
+        {'name':'   ', 'mangas':[{'gid':'ehv:2'}]}]})
+    assert response.status_code == 422
+    assert (await client.get('/api/series')).json() == []
+    response = await client.post('/api/series/apply', json={'series':[
+        {'name':'  Edited Story  ', 'mangas':[{'gid':'ehv:1'}, {'gid':'ehv:2'}]}]})
+    assert response.status_code == 200
+    series = (await client.get('/api/series')).json()
+    assert len(series) == 1
+    assert series[0]['name'] == 'Edited Story'
+
+
+@pytest.mark.anyio
+async def test_manual_create_and_rename_allow_names_in_other_directories_only(client):
+    created = []
+    for folder in ['Artist A', 'Artist B']:
+        response = await client.post('/api/series', json={'name':'Shared Story', 'target_folder':folder})
+        assert response.status_code == 200, response.text
+        created.append(response.json()['id'])
+    duplicate = await client.post('/api/series', json={'name':'Shared Story', 'target_folder':'Artist B'})
+    assert duplicate.status_code == 400
+    response = await client.put(f'/api/series/{created[1]}', json={'name':'Renamed Story'})
+    assert response.status_code == 200
+    response = await client.put(f'/api/series/{created[1]}', json={'name':'Shared Story'})
+    assert response.status_code == 200
+    second = await client.post('/api/series', json={'name':'Another Story', 'target_folder':'Artist B'})
+    response = await client.put(f"/api/series/{second.json()['id']}", json={'name':'Shared Story'})
+    assert response.status_code == 400
+
+
+@pytest.mark.anyio
+async def test_stale_preview_rolls_back_all_groups_and_keeps_existing_membership(client, db_session):
+    for gid in ['ehv:1', 'ehv:2']:
+        seed_manga(db_session, gid, 'Artist A', 1)
+    response = await client.post('/api/manga/ehv:2/move', json={'target_folder':'Artist B'})
+    assert response.status_code == 200
+    response = await client.post('/api/series/apply', json={'series':[
+        {'name':'First Group', 'target_folder':'Artist A', 'mangas':[{'gid':'ehv:1'}]},
+        {'name':'Stale Group', 'target_folder':'Artist A', 'mangas':[{'gid':'ehv:2'}]}]})
+    assert response.status_code == 409
+    assert (await client.get('/api/series')).json() == []
+    assert (await client.get('/api/manga/ehv:1')).json()['series'] == []
+
+    existing = await client.post('/api/series', json={'name':'Assigned Elsewhere', 'manga_gids':['ehv:1']})
+    response = await client.post('/api/series/apply', json={'series':[
+        {'name':'Stale Group', 'mangas':[{'gid':'ehv:1'}]}]})
+    assert response.status_code == 409
+    series = (await client.get('/api/manga/ehv:1')).json()['series']
+    assert [s['id'] for s in series] == [existing.json()['id']]
+    assert len((await client.get('/api/series')).json()) == 1
+
+
+@pytest.mark.anyio
+async def test_mixed_directory_request_is_rejected_and_legacy_mixed_series_is_not_suggested(client, db_session):
+    for gid, folder in [('ehv:1', 'Artist A'), ('ehv:2', 'Artist B'), ('ehv:3', 'Artist B')]:
+        seed_manga(db_session, gid, folder, 1)
+    response = await client.post('/api/series/apply', json={'series':[
+        {'name':'Shared Story', 'mangas':[{'gid':'ehv:1'}, {'gid':'ehv:2'}]}]})
+    assert response.status_code == 400
+    assert (await client.get('/api/series')).json() == []
+    # Explicitly managed cross-directory legacy series remain supported, but
+    # detection must not use them as an automatic matching candidate.
+    created = await client.post('/api/series', json={'name':'Shared Story', 'manga_gids':['ehv:1', 'ehv:2']})
+    assert created.status_code == 200
+    response = await client.post('/api/series/detect', json={'gids':['ehv:3']})
+    assert response.json()['series_groups'] == []
+    assert [m['gid'] for m in response.json()['single_works']] == ['ehv:3']
+
+
+@pytest.mark.anyio
+async def test_same_directory_name_collision_requires_explicit_join_and_stales_only_new_members(client, db_session):
+    for gid in ['ehv:1', 'ehv:2']:
+        seed_manga(db_session, gid, 'Artist A', 1)
+    existing = await client.post('/api/series', json={'name':'Shared Story', 'manga_gids':['ehv:1']})
+    member = db_session.get(Manga, 'ehv:2')
+    member.status = 'packed'
+    member.packed_path = 'Artist A/Old.cbz'
+    db_session.commit()
+    payload = {'name':'Shared Story', 'mangas':[{'gid':'ehv:2', 'chapter':'2'}]}
+    conflict = await client.post('/api/series/apply', json={'series':[payload]})
+    assert conflict.status_code == 409
+    assert (await client.get('/api/manga/ehv:2')).json()['status'] == 'packed'
+    payload['existing_series_id'] = existing.json()['id']
+    joined = await client.post('/api/series/apply', json={'series':[payload]})
+    assert joined.status_code == 200
+    detail = (await client.get('/api/manga/ehv:2')).json()
+    assert detail['status'] == 'organized'
+    assert detail['packed_path'] == 'Artist A/Old.cbz'
