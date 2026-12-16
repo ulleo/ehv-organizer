@@ -248,6 +248,112 @@ async def test_prefix_candidates_are_rechecked_even_when_chosen_id_is_still_vali
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize('change', [
+    'rename', 'prefix', 'prefix_with_ids', 'wrong_detected_name', 'chapter', 'new_unchanged',
+])
+async def test_legacy_confirmation_rechecks_titles_and_candidates(client, db_session, change):
+    seed_manga(db_session, 'ehv:1', 'A', 2)
+    name = 'Shared Story' if change == 'prefix_with_ids' else 'Shared Story Vol.1'
+    created = await client.post('/api/series', json={'name': name, 'target_folder': 'A'})
+    series_id = created.json()['id']
+    item = {'name': name, 'existing_series_id': series_id, 'target_folder': 'A',
+            'mangas': [{'gid': 'ehv:1', 'chapter': '2'}]}
+    if change == 'rename':
+        await client.put(f'/api/series/{series_id}', json={'name': 'Shared Story Vol.2'})
+    elif change == 'chapter':
+        item.update(detected_name='Shared Story', candidate_ids=[series_id])
+        db_session.get(Manga, 'ehv:1').final_title = 'Shared Story Ch.21'
+        db_session.commit()
+    else:
+        other = await client.post('/api/series', json={'name': 'Shared Story Vol.2', 'target_folder': 'A'})
+        if change == 'prefix_with_ids':
+            item['candidate_ids'] = [series_id, other.json()['id']]
+        if change == 'wrong_detected_name':
+            item.update(detected_name=name, candidate_ids=[series_id])
+        if change == 'new_unchanged':
+            item.update(name='Shared Story', existing_series_id=None)
+    response = await client.post('/api/series/apply', json={'series': [item]})
+    assert response.status_code == 409
+    assert (await client.get('/api/manga/ehv:1')).json()['series'] == []
+
+
+def confirmation(group, *, name=None):
+    return {
+        'name': name or group['existing_series_name'],
+        'existing_series_id': None if name else group['existing_series_id'],
+        'target_folder': group['target_folder'],
+        'detected_name': group['series_name'],
+        'candidate_ids': [candidate['id'] for candidate in group['existing_series_candidates']],
+        'preview_token': group['preview_token'],
+        'mangas': [{'gid': m['gid'], 'chapter': m['part']} for m in group['mangas']],
+    }
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('change', [
+    'title', 'same_part', 'recreate', 'missing', 'moved', 'linked', 'wrong_chapter',
+    'renamed_new_candidate', 'renamed_new_title', 'omitted_member',
+])
+async def test_stale_series_confirmation_rolls_back_batch(client, db_session, change):
+    for chapter in (1, 2, 3):
+        seed_manga(db_session, f'ehv:{chapter}', 'A', chapter)
+    original = {'name': 'Shared Story', 'target_folder': 'A'}
+    series_id = (await client.post('/api/series', json=original)).json()['id']
+    detected = await client.post('/api/series/detect', json={'gids': ['ehv:2', 'ehv:3']})
+    group = detected.json()['series_groups'][0]
+    item = confirmation(group, name='Custom' if change.startswith('renamed_new') else None)
+    member = db_session.get(Manga, 'ehv:2')
+    if change == 'recreate':
+        await client.delete(f'/api/series/{series_id}')
+        assert (await client.post('/api/series', json=original)).json()['id'] == series_id
+    elif change == 'missing':
+        db_session.delete(member)
+    elif change == 'moved':
+        member.target_folder = 'B'
+    elif change == 'linked':
+        await client.post(f'/api/series/{series_id}/manga', json={'manga': [{'gid': 'ehv:2'}]})
+    elif change == 'wrong_chapter':
+        item['mangas'][0]['chapter'] = '7'
+    elif change == 'omitted_member':
+        item['mangas'].pop()
+    elif change == 'renamed_new_candidate':
+        await client.post('/api/series', json={'name': 'Shared Story Vol.2', 'target_folder': 'A'})
+    elif change == 'same_part':
+        member.final_title = 'Shared Story Ch.2 (End)'
+    else:
+        member.final_title = 'Other Ch.21'
+    db_session.commit()
+
+    first = {'name': 'First', 'mangas': [{'gid': 'ehv:1'}]}
+    response = await client.post('/api/series/apply', json={'series': [first, item]})
+    assert response.status_code == 409, response.text
+    assert (await client.get('/api/manga/ehv:1')).json()['series'] == []
+    assert (await client.get('/api/manga/ehv:3')).json()['series'] == []
+    assert 'First' not in [s['name'] for s in (await client.get('/api/series')).json()]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('candidate_count,new_name', [(0, 'Shared Story'), (1, None), (2, None), (2, 'Custom')])
+async def test_fresh_confirmation_can_join_or_create(client, db_session, candidate_count, new_name):
+    seed_manga(db_session, 'ehv:1', 'A', 1)
+    seed_manga(db_session, 'ehv:2', 'A', '2-3')
+    for i in range(candidate_count):
+        await client.post('/api/series', json={'name': f'Shared Story Vol.{i}', 'target_folder': 'A'})
+    detected = await client.post('/api/series/detect', json={'gids': ['ehv:1', 'ehv:2']})
+    group = detected.json()['series_groups'][0]
+    assert group['preview_token']
+    item = confirmation(group, name=new_name)
+    if not new_name:
+        selected = group['existing_series_candidates'][-1]
+        item.update(name=selected['name'], existing_series_id=selected['id'])
+    response = await client.post('/api/series/apply', json={'series': [item]})
+    assert response.json() == {'created': int(bool(new_name)), 'linked': 2}
+    series = (await client.get('/api/manga/ehv:2')).json()['series'][0]
+    assert series['name'] == item['name']
+    assert series['chapter'] == '2-3'
+
+
+@pytest.mark.anyio
 async def test_sort_only_change_stales_packed_manga_only_when_selected_series_changes(client, db_session):
     seed_manga(db_session, 'ehv:1', 'Artist A', 1)
     manga = db_session.get(Manga, 'ehv:1')
