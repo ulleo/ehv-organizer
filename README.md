@@ -37,9 +37,11 @@ cp -n config.example.yaml data/config.yaml
 | 配置项 | 用途 |
 | --- | --- |
 | `ehviewer_download` | 只读的 EhViewer 下载目录 |
-| `kavita_library` | 可写的 CBZ 输出目录 |
+| `kavita_library` | 可写且支持硬链接的 CBZ 输出目录 |
 | `database` | 整理系统自己的 SQLite 文件，可设为 `data/organizer.db` |
 | `ehviewer_database` | EhViewer 导出的数据库，没有时填 `""`，扫描时按文件名建档 |
+
+程序使用硬链接发布 CBZ，以免覆盖打包期间出现的同名作品。书库所在卷不支持硬链接时，打包会停止并提示错误。
 
 不要让两个数据库指向同一文件。请勿提交本地配置、Cookie 或密钥。
 

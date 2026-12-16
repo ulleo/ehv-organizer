@@ -144,15 +144,14 @@ async def test_failed_rebuild_keeps_old_archive_and_database_pointer(
 
         monkeypatch.setattr(zipfile.ZipFile, "writestr", fail_entry_write)
     else:
-        publish = "link" if move else "replace"
-        original_publish = getattr(os, publish)
+        original_publish = os.link
 
         def fail_cbz_publish(src, dest, *args, **kwargs):
-            if Path(dest).suffix == ".cbz":
+            if Path(src).suffix == ".tmp" and Path(dest).suffix == ".cbz":
                 raise OSError("Simulated library write failure")
             return original_publish(src, dest, *args, **kwargs)
 
-        monkeypatch.setattr(os, publish, fail_cbz_publish)
+        monkeypatch.setattr(os, "link", fail_cbz_publish)
     before = old.read_bytes()
 
     response = await client.post(f"/api/manga/{legacy_manga.gid}/pack")

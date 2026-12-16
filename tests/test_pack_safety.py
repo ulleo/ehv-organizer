@@ -252,3 +252,205 @@ def test_cleanup_issue_does_not_abort_batch_after_commit(db_session, book, libra
     assert result.packed == 2 and result.failed == 0
     assert len(result.warnings) == 2
     assert all("busy" in warning for warning in result.warnings)
+
+
+@pytest.mark.parametrize("move", [True, False])
+@pytest.mark.parametrize("replacement", [True, False])
+def test_publish_lost_during_successful_commit_preserves_retry(
+    db_session, book, library, config, monkeypatch, move, replacement,
+):
+    from ehv_organizer.scanner import scan_directory
+
+    assert pack_manga(db_session, book.gid, library).success
+    old = library / book.packed_path
+    original = old.read_bytes()
+    (Path(book.source_path) / "1.jpg").unlink()
+    Path(book.source_path).rmdir()
+    book.status = "organized"
+    book.notes = "updated"
+    if move:
+        book.final_title = "New"
+    db_session.commit()
+    target = old.with_name("New.cbz") if move else old
+    commit = db_session.commit
+
+    def interfere():
+        patch.setattr(db_session, "commit", commit)
+        commit()
+        if replacement:
+            foreign = library / "foreign.tmp"
+            foreign.write_bytes(b"other work")
+            foreign.replace(target)
+        else:
+            target.unlink()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db_session, "commit", interfere)
+        result = pack_manga(db_session, book.gid, library)
+
+    assert not result.success
+    assert scan_directory(config, db_session).removed == 0
+    db_session.refresh(book)
+    assert book.status == "organized"
+    assert (library / book.packed_path).read_bytes() == original
+    if replacement:
+        assert target.read_bytes() == b"other work"
+    assert pack_manga(db_session, book.gid, library).success
+    assert packed_problem(db_session, book, library) is None
+    if replacement:
+        assert target.read_bytes() == b"other work"
+    with zipfile.ZipFile(library / book.packed_path) as archive:
+        assert archive.read("1.jpg") == b"only page"
+        assert b"updated" in archive.read("ComicInfo.xml")
+    assert not list(library.rglob("*.bak"))
+
+
+def test_source_only_text_cannot_replace_pages(db_session, book, library):
+    assert pack_manga(db_session, book.gid, library).success
+    source = Path(book.source_path)
+    (source / "1.jpg").unlink()
+    (source / "readme.txt").write_bytes(b"notes")
+    book.notes = "changed"
+    db_session.commit()
+
+    result = pack_batch(db_session, [book.gid], library)
+
+    assert result.packed == 1
+    with zipfile.ZipFile(library / book.packed_path) as archive:
+        assert archive.read("1.jpg") == b"only page"
+        assert b"changed" in archive.read("ComicInfo.xml")
+    assert (source / "readme.txt").read_bytes() == b"notes"
+
+
+def test_missing_old_path_cannot_supply_foreign_content(db_session, book, library, monkeypatch):
+    from ehv_organizer import packer
+
+    old = library / "Artist/Old.cbz"
+    book.packed_path = "Artist/Old.cbz"
+    db_session.commit()
+    (Path(book.source_path) / "1.jpg").unlink()
+    write = packer._write_archive
+
+    def arrive(*args, **kwargs):
+        with zipfile.ZipFile(old, "w") as archive:
+            archive.writestr("ComicInfo.xml", "<ComicInfo><Gid>ehv:99</Gid></ComicInfo>")
+            archive.writestr("99.jpg", b"other work")
+        return write(*args, **kwargs)
+
+    monkeypatch.setattr(packer, "_write_archive", arrive)
+    result = pack_manga(db_session, book.gid, library)
+    assert not result.success
+    assert list(library.rglob("*.cbz")) == [old]
+    with zipfile.ZipFile(old) as archive:
+        assert archive.read("99.jpg") == b"other work"
+
+
+def test_new_reservation_while_writing_blocks_publication(
+    db_session, db_engine, book, library, monkeypatch,
+):
+    def reserve():
+        with Session(db_engine) as other:
+            other.add(Manga(gid="ehv:2", title="Other", source_path="missing", packed_path="Artist/Book.cbz"))
+            other.commit()
+
+    during_write(monkeypatch, reserve)
+    result = pack_manga(db_session, book.gid, library)
+    assert not result.success
+    assert not list(library.rglob("*.cbz"))
+    assert not book.packed_path
+    assert db_session.get(Manga, "ehv:2").packed_path == "Artist/Book.cbz"
+
+
+def test_cyclic_library_entry_is_isolated(db_session, book, library):
+    library.mkdir(exist_ok=True)
+    (library / "Loop").symlink_to("Loop", target_is_directory=True)
+    other = add_neighbor(db_session, book, "Loop")
+    other.packed_path = "Loop/Other.cbz"
+    other.status = "packed"
+    db_session.commit()
+
+    assert pack_manga(db_session, book.gid, library).success
+    result = pack_batch(db_session, [other.gid, book.gid], library)
+    assert (result.failed, result.skipped_unchanged) == (1, 1)
+    assert other.status == "organized"
+
+
+def test_lzma_error_is_isolated(db_session, book, library, monkeypatch):
+    from lzma import LZMAError
+
+    assert pack_manga(db_session, book.gid, library).success
+    other = add_neighbor(db_session, book)
+    target = library / book.packed_path
+    original = target.read_bytes()
+    read = zipfile.ZipFile.read
+
+    def corrupted(archive, entry, *args, **kwargs):
+        if Path(archive.filename) == target:
+            raise LZMAError("Corrupt input data")
+        return read(archive, entry, *args, **kwargs)
+
+    monkeypatch.setattr(zipfile.ZipFile, "read", corrupted)
+    result = pack_batch(db_session, [book.gid, other.gid], library)
+    assert (result.failed, result.packed) == (1, 1)
+    assert book.status == "organized" and other.status == "packed"
+    assert target.read_bytes() == original
+
+
+def test_last_moment_replacement_survives_publication(db_session, book, library, monkeypatch):
+    assert pack_manga(db_session, book.gid, library).success
+    dest = library / book.packed_path
+    replace = os.replace
+    book.notes = "updated"
+    db_session.commit()
+
+    def swap(source, target):
+        if dest in (source, target):
+            foreign = library / "other.tmp"
+            foreign.write_bytes(b"new owner")
+            replace(foreign, dest)
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", swap)
+    result = pack_manga(db_session, book.gid, library)
+    assert not result.success
+    assert dest.read_bytes() == b"new owner"
+    assert book.status == "organized"
+
+
+def test_changed_directory_alias_does_not_redirect_publication(
+    db_session, book, library, monkeypatch,
+):
+    first, second = library / "First", library / "Second"
+    first.mkdir(parents=True)
+    second.mkdir()
+    alias = library / "Artist"
+    alias.symlink_to(first, target_is_directory=True)
+
+    def switch():
+        alias.unlink()
+        alias.symlink_to(second, target_is_directory=True)
+
+    during_write(monkeypatch, switch)
+    assert not pack_manga(db_session, book.gid, library).success
+    assert not list(library.rglob("*.cbz"))
+    assert not list(library.rglob("*.tmp"))
+
+
+def test_no_hardlinks_does_not_displace_old_archive(db_session, book, library, monkeypatch):
+    assert pack_manga(db_session, book.gid, library).success
+    old = library / book.packed_path
+    original = old.read_bytes()
+
+    def unsupported(*args, **kwargs):
+        raise OSError("hard links unsupported")
+
+    monkeypatch.setattr(os, "link", unsupported)
+    for title in ("Book", "Renamed"):
+        book.final_title = title
+        book.status = "organized"
+        db_session.commit()
+        result = pack_manga(db_session, book.gid, library)
+        assert not result.success and "硬链接" in result.error
+        assert old.read_bytes() == original
+        assert library / book.packed_path == old
+        assert not list(library.rglob("*.tmp"))
