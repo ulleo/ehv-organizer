@@ -200,6 +200,15 @@ function mangaEditForm(manga = {}) {
  * Alpine.js application for EHV Organizer.
  */
 export function app() {
+    // A save, a selection or a newer refresh invalidates older detail snapshots.
+    let detailRevision = 0;
+    let selectingGid = null;
+
+    function invalidateDetailRequests() {
+        selectingGid = null;
+        return ++detailRevision;
+    }
+
     return {
         // ── Navigation ─────────────────────────────────────────
         currentView: 'dashboard',
@@ -520,6 +529,7 @@ export function app() {
                     }
                 } else {
                     // Clear selection when on manga view without param
+                    invalidateDetailRequests();
                     this.selectedManga = null;
                     this.selectedDirectory = null;
                 }
@@ -916,6 +926,7 @@ export function app() {
             // Select directory for detail view
             const node = this.nodeMap[nodeId];
             if (node && node.type === 'directory') {
+                invalidateDetailRequests();
                 this.selectedManga = null;
 
                 // Check if it's a series node
@@ -1171,6 +1182,7 @@ export function app() {
         // ── Directory Selection ─────────────────────────────────
         selectDirectory(dirId) {
             if (this.isNarrowViewport) this.treeDrawer = false;
+            invalidateDetailRequests();
             this.selectedManga = null;
             this.selectedDirectory = this.findDirectoryInTree(this.treeData, dirId);
         },
@@ -1214,8 +1226,11 @@ export function app() {
 
         async refreshMangaDetail(gid) {
             if (!gid || this.selectedManga?.gid !== gid) return;
+            // Don't let a refresh of the old book cancel a pending navigation.
+            if (selectingGid && selectingGid !== gid) return;
+            const revision = invalidateDetailRequests();
             const updated = await API.getManga(gid);
-            if (this.selectedManga?.gid !== gid) return;
+            if (revision !== detailRevision || this.selectedManga?.gid !== gid) return;
 
             // Compare at response time so edits made during the request survive.
             const previous = mangaEditForm(this.selectedManga);
@@ -1230,8 +1245,12 @@ export function app() {
         },
 
         async selectManga(gid) {
+            const revision = invalidateDetailRequests();
+            selectingGid = gid;
             try {
-                this.selectedManga = await API.getManga(gid);
+                const selected = await API.getManga(gid);
+                if (revision !== detailRevision) return;
+                this.selectedManga = selected;
                 this.editForm = mangaEditForm(this.selectedManga);
                 this.newTag = { namespace: '', name: '' };
                 this.newSpecialTag = { artist: '', group: '', cosplayer: '', language: '' };
@@ -1240,7 +1259,9 @@ export function app() {
                 // Expand tree to show the selected manga
                 this.expandPathToManga(gid);
             } catch (e) {
-                this.showToast('加载漫画详情失败', 'error');
+                if (revision === detailRevision) this.showToast('加载漫画详情失败', 'error');
+            } finally {
+                if (revision === detailRevision) selectingGid = null;
             }
         },
 
@@ -1672,8 +1693,13 @@ export function app() {
                     }
                 }
 
-                this.selectedManga = await API.updateManga(this.selectedManga.gid, updateData);
-                this.editForm = mangaEditForm(this.selectedManga);
+                const gid = this.selectedManga.gid;
+                const saved = await API.updateManga(gid, updateData);
+                if (this.selectedManga?.gid === gid) {
+                    if (!selectingGid || selectingGid === gid) invalidateDetailRequests();
+                    this.selectedManga = saved;
+                    this.editForm = mangaEditForm(saved);
+                }
                 this.showToast('保存成功', 'success');
 
                 // Refresh list and tree

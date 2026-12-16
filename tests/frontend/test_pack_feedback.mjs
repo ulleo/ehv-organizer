@@ -343,3 +343,114 @@ test('等待任务详情响应时继续编辑或切换漫画，迟到的响应�
         assert.equal(view.editForm.tags[0].name, '手动');
     }
 });
+
+test('保存后迟到的任务详情不能回退备注和入库状态，也不会污染下一次保存', async (t) => {
+    const { view, streams } = setup(t);
+    const original = { gid: 'ehv:42', title: '原题', notes: '旧备注', status: 'packed' };
+    globalThis.fetch = async () => Response.json(original);
+    await view.selectManga(original.gid);
+    globalThis.fetch = async () => Response.json({ status: 'started' });
+    await view.batchPack();
+
+    const detail = Promise.withResolvers();
+    const saves = [];
+    globalThis.fetch = (url, options = {}) => {
+        if (options.method !== 'PUT') return detail.promise;
+        const changes = JSON.parse(options.body);
+        saves.push(changes);
+        return Response.json({ ...original, ...changes, status: 'organized' });
+    };
+    const refresh = streams[0].emit(partialPack);
+    view.editForm.notes = '已保存的新备注';
+    await view.saveManga();
+    detail.resolve(Response.json(original));
+    await refresh;
+    assert.equal(view.selectedManga.notes, '已保存的新备注');
+    assert.equal(view.selectedManga.status, 'organized');
+    assert.equal(view.editForm.notes, '已保存的新备注');
+    assert.equal(view.editForm.status, 'organized');
+
+    view.editForm.title = '改题';
+    await view.saveManga();
+    assert.equal(saves[1].notes, '已保存的新备注');
+});
+
+test('同一本漫画发起新刷新或重新选中后忽略旧详情响应', async (t) => {
+    const { view } = setup(t);
+    const original = { gid: 'ehv:42', title: '原题', status: 'packed' };
+    globalThis.fetch = async () => Response.json(original);
+    await view.selectManga(original.gid);
+    for (const action of ['refreshMangaDetail', 'selectManga']) {
+        const detail = Promise.withResolvers();
+        globalThis.fetch = () => detail.promise;
+        const refresh = view.refreshMangaDetail(original.gid);
+        globalThis.fetch = async () => Response.json({ ...original, title: '最新标题', status: 'organized' });
+        await view[action](original.gid);
+        detail.resolve(Response.json(original));
+        await refresh;
+        assert.equal(view.selectedManga.title, '最新标题');
+        assert.equal(view.editForm.status, 'organized');
+    }
+});
+
+test('保存返回时已换书，保留当前作品的编辑并允许其详情刷新', async (t) => {
+    const { view } = setup(t);
+    const original = { gid: 'ehv:42', title: '原题', status: 'packed' };
+    globalThis.fetch = async () => Response.json(original);
+    await view.selectManga(original.gid);
+    const save = Promise.withResolvers();
+    globalThis.fetch = () => save.promise;
+    const saving = view.saveManga();
+    const other = { gid: 'ehv:50', title: '另一本', status: 'packed' };
+    globalThis.fetch = async () => Response.json(other);
+    await view.selectManga(other.gid);
+    view.editForm.notes = '另一本的草稿';
+    const detail = Promise.withResolvers();
+    globalThis.fetch = () => detail.promise;
+    const refresh = view.refreshMangaDetail(other.gid);
+    save.resolve(Response.json(original));
+    await saving;
+    detail.resolve(Response.json({ ...other, status: 'organized' }));
+    await refresh;
+    assert.equal(view.selectedManga.gid, other.gid);
+    assert.equal(view.editForm.notes, '另一本的草稿');
+    assert.equal(view.editForm.status, 'organized');
+});
+
+test('重新打开详情发出的 GET 也不能覆盖之后成功保存的同一本漫画', async (t) => {
+    const { view } = setup(t);
+    const manga = { gid: 'ehv:42', notes: '旧备注', status: 'packed' };
+    globalThis.fetch = async () => Response.json(manga);
+    await view.selectManga(manga.gid);
+    const detail = Promise.withResolvers();
+    globalThis.fetch = () => detail.promise;
+    const selection = view.selectManga(manga.gid);
+    view.editForm.notes = '新备注';
+    globalThis.fetch = async () => Response.json({ ...manga, notes: '新备注', status: 'organized' });
+    await view.saveManga();
+    detail.resolve(Response.json(manga));
+    await selection;
+    assert.equal(view.editForm.notes, '新备注');
+    assert.equal(view.selectedManga.status, 'organized');
+});
+
+test('换书途中旧书刷新不能取消换书，切换目录后迟到的选择不会再打开详情', async (t) => {
+    const { view } = setup(t);
+    const original = { gid: 'ehv:42' };
+    const other = { gid: 'ehv:50' };
+    globalThis.fetch = async () => Response.json(original);
+    await view.selectManga(original.gid);
+    const detail = Promise.withResolvers();
+    globalThis.fetch = () => detail.promise;
+    const selection = view.selectManga(other.gid);
+    globalThis.fetch = async () => Response.json(original);
+    await view.refreshMangaDetail(original.gid);
+    detail.resolve(Response.json(other));
+    await selection;
+    assert.equal(view.selectedManga.gid, other.gid);
+
+    const back = view.selectManga(original.gid);
+    view.selectDirectory('folder');
+    await back;
+    assert.equal(view.selectedManga, null);
+});
