@@ -1231,18 +1231,31 @@ export function app() {
             if (selectingGid && selectingGid !== gid) return;
             // The post-save read supersedes the task response only if it succeeds.
             const revision = afterSave ? detailRevision : invalidateDetailRequests();
-            const save = pendingSave?.form === this.editForm ? pendingSave : null;
+            const save = pendingSave?.form === this.editForm && (afterSave || !pendingSave.confirmed)
+                ? pendingSave : null;
             const updated = await API.getManga(gid);
             if (revision !== detailRevision || this.selectedManga?.gid !== gid) return;
             if (afterSave) invalidateDetailRequests();
-            this.mergeMangaDetail(updated, save?.baseline ?? mangaEditForm(this.selectedManga));
+            // A task snapshot requested before the PUT completed may be
+            // older than the accepted edit. Keep the other refreshed fields.
+            if (!afterSave && save?.confirmed) {
+                const snapshot = mangaEditForm(updated);
+                for (const [key, value] of Object.entries(save.confirmed)) {
+                    if (JSON.stringify(snapshot[key]) === JSON.stringify(save.stored[key])) {
+                        updated[key] = value;
+                    }
+                }
+            }
+            this.mergeMangaDetail(updated, save?.baseline ?? mangaEditForm(this.selectedManga),
+                save && !save.confirmed ? save.unsaved : null);
         },
 
-        mergeMangaDetail(updated, baseline) {
+        mergeMangaDetail(updated, baseline, unsaved) {
             // During a save, advance the submitted baseline only for fields we
             // actually refreshed. A user can edit back to the pre-save value.
             const next = mangaEditForm(updated);
             for (const [key, value] of Object.entries(baseline)) {
+                if (unsaved?.has(key)) continue;
                 const unchanged = key === 'tags'
                     ? JSON.stringify(this.editForm.tags) === JSON.stringify(value)
                     : this.editForm[key] === value;
@@ -1686,7 +1699,12 @@ export function app() {
         async saveManga() {
             if (!this.selectedManga) return;
             this.closeTagSuggest();
-            const save = { form: this.editForm, baseline: mangaEditForm(this.editForm) };
+            // A submitted draft is still unsaved until the PUT succeeds.
+            const baseline = mangaEditForm(this.editForm);
+            const stored = mangaEditForm(this.selectedManga);
+            const unsaved = new Set(Object.keys(baseline).filter(key =>
+                JSON.stringify(baseline[key]) !== JSON.stringify(stored[key])));
+            const save = { form: this.editForm, baseline, stored, unsaved };
             pendingSave = save;
 
             try {
@@ -1707,13 +1725,23 @@ export function app() {
                 const gid = this.selectedManga.gid;
                 const revision = detailRevision;
                 const saved = await API.updateManga(gid, updateData);
+                save.confirmed = {};
                 this.showToast('保存成功', 'success');
-                if (this.selectedManga?.gid === gid && this.editForm === save.form && pendingSave === save) {
-                    if (revision === detailRevision) {
+                if (this.selectedManga?.gid === gid && pendingSave === save) {
+                    if (revision === detailRevision && this.editForm === save.form) {
                         if (!selectingGid || selectingGid === gid) invalidateDetailRequests();
                         this.mergeMangaDetail(saved, save.baseline);
                     } else {
-                        // A concurrent refresh may reflect changes committed after the PUT.
+                        // Apply confirmed changes even if the follow-up read fails.
+                        // A reopened form has its own baseline and independent edits.
+                        const accepted = mangaEditForm(saved);
+                        for (const key of Object.keys(accepted)) {
+                            if (JSON.stringify(accepted[key]) !== JSON.stringify(stored[key])) {
+                                save.confirmed[key] = saved[key];
+                            }
+                        }
+                        const previous = this.editForm === save.form ? baseline : mangaEditForm(this.selectedManga);
+                        this.mergeMangaDetail({ ...this.selectedManga, ...save.confirmed }, previous);
                         try {
                             await this.refreshMangaDetail(gid, true);
                         } catch (e) {
