@@ -232,6 +232,7 @@ def create_app(config_path: str | Path | None = None) -> FastAPI:
 
         SessionLocal = request.app.state.SessionLocal
         kavita_root = cfg.kavita_library_path
+        downloads = cfg.ehviewer_download_path
         count_session = SessionLocal()
         try:
             total = len(packable_gids(count_session))
@@ -241,7 +242,9 @@ def create_app(config_path: str | Path | None = None) -> FastAPI:
         def _run_pack():
             session = SessionLocal()
             try:
-                result = pack_batch(session, packable_gids(session), kavita_root, scan_task_manager)
+                result = pack_batch(
+                    session, packable_gids(session), kavita_root, scan_task_manager, download_root=downloads,
+                )
                 scan_task_manager.complete({
                     'total': result.total,
                     'packed': result.packed,

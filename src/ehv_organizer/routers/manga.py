@@ -284,7 +284,8 @@ def create_manga_router() -> APIRouter:
             if not manga:
                 raise HTTPException(status_code=404, detail=f"Manga not found: {gid}")
 
-            result = _pack_one(session, gid, request.app.state.config.kavita_library_path)
+            cfg = request.app.state.config
+            result = _pack_one(session, gid, cfg.kavita_library_path, download_root=cfg.ehviewer_download_path)
             if not result.success:
                 raise HTTPException(status_code=400, detail=result.error)
             return {
@@ -310,11 +311,12 @@ def create_manga_router() -> APIRouter:
 
         SessionLocal = request.app.state.SessionLocal
         kavita_root = request.app.state.config.kavita_library_path
+        downloads = request.app.state.config.ehviewer_download_path
 
         def _run_pack():
             session = SessionLocal()
             try:
-                result = pack_batch(session, gids, kavita_root, scan_task_manager)
+                result = pack_batch(session, gids, kavita_root, scan_task_manager, download_root=downloads)
                 scan_task_manager.complete({
                     'total': result.total,
                     'packed': result.packed,

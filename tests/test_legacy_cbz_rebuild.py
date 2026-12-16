@@ -114,7 +114,7 @@ def test_rebuild_preserves_legacy_content_and_applies_current_metadata(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("failure", [
-    "corrupt-content", "entry-write-failure", "replace-failure",
+    "corrupt-content", "entry-write-failure", "publish-failure",
 ])
 @pytest.mark.parametrize("move", [False, True], ids=["in-place", "new-path"])
 async def test_failed_rebuild_keeps_old_archive_and_database_pointer(
@@ -144,14 +144,15 @@ async def test_failed_rebuild_keeps_old_archive_and_database_pointer(
 
         monkeypatch.setattr(zipfile.ZipFile, "writestr", fail_entry_write)
     else:
-        original_replace = os.replace
+        publish = "link" if move else "replace"
+        original_publish = getattr(os, publish)
 
-        def fail_cbz_replace(src, dest, *args, **kwargs):
+        def fail_cbz_publish(src, dest, *args, **kwargs):
             if Path(dest).suffix == ".cbz":
                 raise OSError("Simulated library write failure")
-            return original_replace(src, dest, *args, **kwargs)
+            return original_publish(src, dest, *args, **kwargs)
 
-        monkeypatch.setattr(os, "replace", fail_cbz_replace)
+        monkeypatch.setattr(os, publish, fail_cbz_publish)
     before = old.read_bytes()
 
     response = await client.post(f"/api/manga/{legacy_manga.gid}/pack")

@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from sqlalchemy import create_engine
-from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 
 class Base(DeclarativeBase):
@@ -24,6 +24,14 @@ def make_engine(db_path: str | Path):
 def make_session_factory(engine):
     """Return a configured sessionmaker for *engine*."""
     return sessionmaker(bind=engine, expire_on_commit=False)
+
+
+def begin_immediate(session: Session) -> None:
+    """Keep other SQLite writers out during a short read-check-write operation."""
+    session.flush()
+    connection = session.connection()
+    if not connection.connection.driver_connection.in_transaction:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
 
 
 def init_db(engine) -> None:

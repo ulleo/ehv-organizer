@@ -11,7 +11,7 @@ from .config import Config
 from .ehviewer_source import category_name, load as load_ehviewer
 from .exhentai import ExhentaiResult, _split_tags, fetch_gallery_with_retry
 from .models import Manga, Tag
-from .packer import _path_candidates, build_comicinfo, mark_stale, packed_problem
+from .packer import LibraryPaths, _path_candidates, build_comicinfo, mark_stale, packed_problem
 from .tag_sync import get_or_create_tag_definition
 
 
@@ -292,6 +292,7 @@ def scan_directory(config: Config, db_session: Session, progress_manager=None) -
     # Reconcile both historical and newly imported metadata against the CBZ.
     # Retain packed_path so stale records can be rebuilt without their source.
     db_session.flush()
+    paths = LibraryPaths(db_session, kavita_library, config.ehviewer_download_path)
     stale_packed = 0
     restored_packed = 0
     for manga in db_session.query(Manga).all():
@@ -300,7 +301,7 @@ def scan_directory(config: Config, db_session: Session, progress_manager=None) -
         # Tag links were inserted by foreign key; reload the relationship
         # before rendering current metadata in this same scan.
         db_session.expire(manga, ["tags"])
-        problem = packed_problem(db_session, manga, kavita_library)
+        problem = packed_problem(db_session, manga, paths)
         if problem:
             if manga.status == "packed":
                 stale_packed += mark_stale(db_session, manga.gid)
