@@ -196,6 +196,27 @@ function mangaEditForm(manga = {}) {
     };
 }
 
+// Combine the same two responses regardless of network delivery order.
+function reconcileSavedDetail(save, snapshot) {
+    const saved = save.confirmed;
+    // Both endpoints return the same UTC ISO format. Keep sub-millisecond
+    // precision, which would be lost converting the timestamps to Date.
+    if (saved.updated_at && snapshot.updated_at && saved.updated_at !== snapshot.updated_at) {
+        return saved.updated_at > snapshot.updated_at ? saved : snapshot;
+    }
+    // Tag-only updates may not advance the manga timestamp. Keep refreshed
+    // fields and fill in confirmed changes still at their pre-save value.
+    const current = mangaEditForm(snapshot);
+    const merged = { ...snapshot };
+    for (const [key, value] of Object.entries(mangaEditForm(saved))) {
+        if (JSON.stringify(current[key]) === JSON.stringify(save.stored[key])
+                && JSON.stringify(value) !== JSON.stringify(save.stored[key])) {
+            merged[key] = saved[key];
+        }
+    }
+    return merged;
+}
+
 /**
  * Alpine.js application for EHV Organizer.
  */
@@ -1236,17 +1257,8 @@ export function app() {
             const updated = await API.getManga(gid);
             if (revision !== detailRevision || this.selectedManga?.gid !== gid) return;
             if (afterSave) invalidateDetailRequests();
-            // A task snapshot requested before the PUT completed may be
-            // older than the accepted edit. Keep the other refreshed fields.
-            if (!afterSave && save?.confirmed) {
-                const snapshot = mangaEditForm(updated);
-                for (const [key, value] of Object.entries(save.confirmed)) {
-                    if (JSON.stringify(snapshot[key]) === JSON.stringify(save.stored[key])) {
-                        updated[key] = value;
-                    }
-                }
-            }
-            this.mergeMangaDetail(updated, save?.baseline ?? mangaEditForm(this.selectedManga),
+            const detail = !afterSave && save?.confirmed ? reconcileSavedDetail(save, updated) : updated;
+            this.mergeMangaDetail(detail, save?.baseline ?? mangaEditForm(this.selectedManga),
                 save && !save.confirmed ? save.unsaved : null);
         },
 
@@ -1725,7 +1737,7 @@ export function app() {
                 const gid = this.selectedManga.gid;
                 const revision = detailRevision;
                 const saved = await API.updateManga(gid, updateData);
-                save.confirmed = {};
+                save.confirmed = saved;
                 this.showToast('保存成功', 'success');
                 if (this.selectedManga?.gid === gid && pendingSave === save) {
                     if (revision === detailRevision && this.editForm === save.form) {
@@ -1734,14 +1746,8 @@ export function app() {
                     } else {
                         // Apply confirmed changes even if the follow-up read fails.
                         // A reopened form has its own baseline and independent edits.
-                        const accepted = mangaEditForm(saved);
-                        for (const key of Object.keys(accepted)) {
-                            if (JSON.stringify(accepted[key]) !== JSON.stringify(stored[key])) {
-                                save.confirmed[key] = saved[key];
-                            }
-                        }
                         const previous = this.editForm === save.form ? baseline : mangaEditForm(this.selectedManga);
-                        this.mergeMangaDetail({ ...this.selectedManga, ...save.confirmed }, previous);
+                        this.mergeMangaDetail(reconcileSavedDetail(save, this.selectedManga), previous);
                         try {
                             await this.refreshMangaDetail(gid, true);
                         } catch (e) {
