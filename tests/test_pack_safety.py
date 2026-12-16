@@ -305,12 +305,14 @@ def test_publish_lost_during_successful_commit_preserves_retry(
     assert not list(library.rglob("*.bak"))
 
 
-def test_source_only_text_cannot_replace_pages(db_session, book, library):
+@pytest.mark.parametrize("pointer", ["Artist/Book.cbz", None, "Artist/Previous.cbz"])
+def test_source_only_text_cannot_replace_pages(db_session, book, library, pointer):
     assert pack_manga(db_session, book.gid, library).success
     source = Path(book.source_path)
     (source / "1.jpg").unlink()
     (source / "readme.txt").write_bytes(b"notes")
     book.notes = "changed"
+    book.packed_path = pointer
     db_session.commit()
 
     result = pack_batch(db_session, [book.gid], library)
@@ -454,3 +456,130 @@ def test_no_hardlinks_does_not_displace_old_archive(db_session, book, library, m
         assert old.read_bytes() == original
         assert library / book.packed_path == old
         assert not list(library.rglob("*.tmp"))
+
+
+@pytest.mark.parametrize("with_gid", [False, True])
+@pytest.mark.parametrize("collision", ["during-publish", "during-rollback"])
+def test_displaced_backup_can_be_retried_after_a_name_is_taken(
+    db_session, book, library, config, monkeypatch, collision, with_gid,
+):
+    from ehv_organizer.scanner import scan_directory
+
+    assert pack_manga(db_session, book.gid, library).success
+    dest = library / book.packed_path
+    original = dest.read_bytes()
+    (Path(book.source_path) / "1.jpg").unlink()
+    Path(book.source_path).rmdir()
+    book.status = "organized"
+    book.notes = "new note"
+    db_session.commit()
+    link, commit = os.link, db_session.commit
+
+    def take_name():
+        foreign = library / "foreign.tmp"
+        with zipfile.ZipFile(foreign, "w") as archive:
+            if with_gid:
+                archive.writestr("ComicInfo.xml", "<ComicInfo><Gid>ehv:99</Gid></ComicInfo>")
+            archive.writestr("99.jpg", b"new owner")
+        foreign.replace(dest)
+
+    def intercept_link(source, target, *args, **kwargs):
+        if target == dest and source.suffix == ".tmp":
+            take_name()
+        return link(source, target, *args, **kwargs)
+
+    def reject_once():
+        patch.setattr(db_session, "commit", commit)
+        take_name()
+        raise RuntimeError("synthetic database failure")
+
+    with monkeypatch.context() as patch:
+        if collision == "during-publish":
+            patch.setattr(os, "link", intercept_link)
+        else:
+            patch.setattr(db_session, "commit", reject_once)
+        failed = pack_manga(db_session, book.gid, library)
+
+    assert not failed.success
+    with zipfile.ZipFile(dest) as external:
+        assert external.read("99.jpg") == b"new owner"
+        assert ("ComicInfo.xml" in external.namelist()) == with_gid
+    assert scan_directory(config, db_session).removed == 0
+    db_session.refresh(book)
+    assert book.status == "organized"
+    backup = library / book.packed_path
+    assert backup.read_bytes() == original
+    assert backup.name in failed.error
+    result = pack_manga(db_session, book.gid, library)
+    assert result.success and result.rebuild
+    with zipfile.ZipFile(dest) as external:
+        assert external.read("99.jpg") == b"new owner"
+        assert ("ComicInfo.xml" in external.namelist()) == with_gid
+    assert not backup.exists()
+    with zipfile.ZipFile(library / result.path) as archive:
+        assert archive.read("1.jpg") == b"only page"
+        assert b"new note" in archive.read("ComicInfo.xml")
+
+
+def test_restore_reads_the_verified_archive_during_transient_alias_change(
+    db_session, book, library, monkeypatch,
+):
+    from ehv_organizer import packer
+
+    real, foreign = library / "Real", library / "Other"
+    real.mkdir(parents=True)
+    foreign.mkdir()
+    alias = library / "Artist"
+    alias.symlink_to(real, target_is_directory=True)
+    with zipfile.ZipFile(foreign / "Book.cbz", "w") as archive:
+        archive.writestr("ComicInfo.xml", "<ComicInfo><Gid>ehv:99</Gid></ComicInfo>")
+        archive.writestr("99.jpg", b"other work")
+    assert pack_manga(db_session, book.gid, library).success
+    (Path(book.source_path) / "1.jpg").unlink()
+    write = packer._write_archive
+
+    def redirect(*args, **kwargs):
+        alias.unlink()
+        alias.symlink_to(foreign, target_is_directory=True)
+        try:
+            return write(*args, **kwargs)
+        finally:
+            alias.unlink()
+            alias.symlink_to(real, target_is_directory=True)
+
+    monkeypatch.setattr(packer, "_write_archive", redirect)
+    result = pack_manga(db_session, book.gid, library)
+    with zipfile.ZipFile(real / "Book.cbz") as archive:
+        assert archive.read("1.jpg") == b"only page"
+        assert "99.jpg" not in archive.namelist()
+    assert result.success and not result.skipped
+
+
+def test_alias_redirected_after_selection_never_touches_downloads(
+    db_session, book, config, monkeypatch,
+):
+    from ehv_organizer import packer
+
+    downloads = config.ehviewer_download_path
+    root = downloads.parent
+    other = downloads / "Other"
+    other.mkdir()
+    real = root / "Real"
+    real.mkdir()
+    alias = root / "Artist"
+    alias.symlink_to(real, target_is_directory=True)
+    choose = packer._resolve_rel_path
+    before = set(downloads.rglob("*"))
+
+    def redirect(*args, **kwargs):
+        selected = choose(*args, **kwargs)
+        alias.unlink()
+        alias.symlink_to(other, target_is_directory=True)
+        return selected
+
+    monkeypatch.setattr(packer, "_resolve_rel_path", redirect)
+    result = pack_manga(db_session, book.gid, root, download_root=downloads)
+    assert not result.success
+    assert set(downloads.rglob("*")) == before
+    assert real.is_dir()
+    assert not list(real.iterdir())
