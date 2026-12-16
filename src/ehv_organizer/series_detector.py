@@ -83,7 +83,13 @@ class SeriesGroup:
     """A detected series with its manga."""
     series_name: str
     mangas: list[SeriesManga] = field(default_factory=list)
-    existing_series_id: int | None = None  # If matched to an existing series
+    existing_series_candidates: list[dict] = field(default_factory=list)
+
+    @property
+    def existing_series_id(self) -> int | None:
+        if len(self.existing_series_candidates) == 1:
+            return self.existing_series_candidates[0]['id']
+        return None
 
 
 @dataclass
@@ -255,33 +261,15 @@ def _names_match(name1: str, name2: str) -> bool:
     return False
 
 
-def _match_existing_series(
-    series_name: str,
-    existing_series: list[dict],
-) -> int | None:
-    """Check if a detected series name matches an existing series.
-
-    Parameters
-    ----------
-    series_name:
-        The detected series name.
-    existing_series:
-        List of existing series dicts with 'id' and 'name'.
-
-    Returns
-    -------
-    int or None:
-        The existing series ID if matched, None otherwise.
-    """
+def matching_series(series_name: str, existing_series: list[dict]) -> list[dict]:
+    """Keep every exact or prefix match so the caller can resolve ambiguity."""
     normalized = re.sub(r'\s+', '', series_name).lower()
+    matches = []
     for series in existing_series:
         existing_normalized = re.sub(r'\s+', '', series['name']).lower()
-        if normalized == existing_normalized:
-            return series['id']
-        # Check if one is a prefix of the other
         if normalized.startswith(existing_normalized) or existing_normalized.startswith(normalized):
-            return series['id']
-    return None
+            matches.append(series)
+    return matches
 
 
 # ── Main detection function ───────────────────────────────────────
@@ -354,50 +342,22 @@ def detect_series(
     ]
 
     for series_name, items in series_map.items():
-        if len(items) == 1:
-            # Single work - but check if it matches an existing series
-            part, manga = items[0]
-            existing_id = None
-            if existing_series:
-                existing_id = _match_existing_series(series_name, existing_series)
-
-            if existing_id:
-                # Single work matches an existing series - add it to that series
-                result.series_groups.append(SeriesGroup(
-                    series_name=series_name,
-                    mangas=[SeriesManga(
-                        gid=manga['gid'],
-                        title=manga.get('title') or manga.get('final_title') or '',
-                        part=part,
-                    )],
-                    existing_series_id=existing_id,
-                ))
-            else:
-                # Truly a single work
-                result.single_works.append(SeriesManga(
-                    gid=manga['gid'],
-                    title=manga.get('title') or manga.get('final_title') or '',
-                    part=part,
-                ))
+        candidates = matching_series(series_name, existing_series or [])
+        series_mangas = [
+            SeriesManga(
+                gid=manga['gid'],
+                title=manga.get('title') or manga.get('final_title') or '',
+                part=part,
+            )
+            for part, manga in items
+        ]
+        if len(items) == 1 and not candidates:
+            result.single_works.append(series_mangas[0])
         else:
-            # Series
-            series_mangas = []
-            for part, manga in items:
-                series_mangas.append(SeriesManga(
-                    gid=manga['gid'],
-                    title=manga.get('title') or manga.get('final_title') or '',
-                    part=part,
-                ))
-
-            # Check if this matches an existing series
-            existing_id = None
-            if existing_series:
-                existing_id = _match_existing_series(series_name, existing_series)
-
             result.series_groups.append(SeriesGroup(
                 series_name=series_name,
                 mangas=series_mangas,
-                existing_series_id=existing_id,
+                existing_series_candidates=candidates,
             ))
 
     return result
