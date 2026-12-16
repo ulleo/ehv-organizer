@@ -137,9 +137,6 @@ def create_app(config_path: str | Path | None = None) -> FastAPI:
     @app.post("/api/scan")
     async def scan_manga():
         """Scan new-download directory and import manga information. Starts task and returns immediately."""
-        if scan_task_manager.is_running():
-            return {"status": "error", "message": "Scan already in progress"}
-
         def _run_scan():
             session = SessionLocal()
             try:
@@ -160,42 +157,25 @@ def create_app(config_path: str | Path | None = None) -> FastAPI:
                 session.close()
 
         # Start in background
-        scan_task_manager.start(_run_scan)
+        if not scan_task_manager.start(_run_scan, phase="scanning"):
+            return {"status": "error", "message": "Scan already in progress"}
         return {"status": "started", "message": "Scan started"}
 
     @app.get("/api/scan/progress")
     async def get_scan_progress():
         """Get current scan progress."""
-        progress = scan_task_manager.progress
-        return {
-            "status": progress.status.value,
-            "current": progress.current,
-            "total": progress.total,
-            "phase": progress.phase,
-            "message": progress.message,
-            "errors": progress.errors,
-        }
+        return scan_task_manager.progress.payload()
 
     @app.get("/api/progress/stream")
     async def progress_stream():
         """SSE endpoint for real-time progress updates."""
         async def event_generator():
-            last_status = None
-            last_current = -1
+            last_progress = None
             while True:
                 progress = scan_task_manager.progress
-                # Only send if progress changed
-                if progress.status.value != last_status or progress.current != last_current:
-                    data = {
-                        "status": progress.status.value,
-                        "current": progress.current,
-                        "total": progress.total,
-                        "phase": progress.phase,
-                        "message": progress.message,
-                    }
-                    yield f"data: {json.dumps(data)}\n\n"
-                    last_status = progress.status.value
-                    last_current = progress.current
+                if progress != last_progress:
+                    yield f"data: {json.dumps(progress.payload())}\n\n"
+                    last_progress = progress
 
                 # Stop if task is completed or failed
                 if progress.status in (TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.IDLE):
@@ -216,9 +196,6 @@ def create_app(config_path: str | Path | None = None) -> FastAPI:
     @app.post("/api/tags/fetch")
     async def fetch_tags(gids: list[str] | None = None):
         """Fetch tags from exhentai for manga without tags. Starts task and returns immediately."""
-        if scan_task_manager.is_running():
-            return {"status": "error", "message": "Another task is in progress"}
-
         def _run_fetch():
             session = SessionLocal()
             try:
@@ -230,7 +207,8 @@ def create_app(config_path: str | Path | None = None) -> FastAPI:
                 session.close()
 
         # Start in background
-        scan_task_manager.start(_run_fetch)
+        if not scan_task_manager.start(_run_fetch, phase="fetching_tags"):
+            return {"status": "error", "message": "Another task is in progress"}
         return {"status": "started", "message": "Tag fetching started"}
 
     @app.post("/api/pack")
@@ -273,7 +251,8 @@ def create_app(config_path: str | Path | None = None) -> FastAPI:
                 session.close()
 
         # Start in background
-        scan_task_manager.start(_run_pack)
+        if not scan_task_manager.start(_run_pack, phase="packing"):
+            return {"status": "error", "message": "Another task is in progress"}
         return {"status": "started", "message": "Library pack started", "total": total}
 
     # ── Tag management API ───────────────────────────────────────

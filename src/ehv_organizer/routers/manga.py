@@ -265,7 +265,8 @@ def create_manga_router() -> APIRouter:
                 session.close()
 
         # Start in background
-        scan_task_manager.start(_run_organize)
+        if not scan_task_manager.start(_run_organize, phase="organizing"):
+            return {"status": "error", "message": "Another task is in progress"}
         return {"status": "started", "message": "Batch organize started"}
 
     @router.post("/{gid}/pack")
@@ -329,7 +330,8 @@ def create_manga_router() -> APIRouter:
                 session.close()
 
         # Start in background
-        scan_task_manager.start(_run_pack)
+        if not scan_task_manager.start(_run_pack, phase="packing"):
+            return {"status": "error", "message": "Another task is in progress"}
         return {"status": "started", "message": "Batch pack started"}
 
     @router.post("/{gid}/organize", response_model=OrganizeResult)
