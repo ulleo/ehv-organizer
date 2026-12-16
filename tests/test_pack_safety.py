@@ -221,12 +221,12 @@ def test_intervening_file_after_publish_survives_rollback(db_session, book, libr
     link = os.link
     target = library / "Artist/Book.cbz"
 
-    def replace_after_publish(source, dest):
-        link(source, dest)
-        if dest == target:
+    def replace_after_publish(source, dest, **kwargs):
+        link(source, dest, **kwargs)
+        if dest.name == target.name:
             foreign = library / "other.tmp"
             foreign.write_bytes(b"external file")
-            foreign.replace(dest)
+            foreign.replace(target)
 
     def reject_commit():
         raise RuntimeError("database rejected update")
@@ -240,14 +240,14 @@ def test_intervening_file_after_publish_survives_rollback(db_session, book, libr
 
 def test_cleanup_issue_does_not_abort_batch_after_commit(db_session, book, library, monkeypatch):
     other = add_neighbor(db_session, book)
-    unlink = Path.unlink
+    unlink = os.unlink
 
     def busy(path, *args, **kwargs):
-        if path.suffix == ".tmp" and path.exists():
+        if Path(path).suffix == ".tmp":
             raise PermissionError("busy")
         return unlink(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "unlink", busy)
+    monkeypatch.setattr(os, "unlink", busy)
     result = pack_batch(db_session, [book.gid, other.gid], library)
     assert result.packed == 2 and result.failed == 0
     assert len(result.warnings) == 2
@@ -405,12 +405,12 @@ def test_last_moment_replacement_survives_publication(db_session, book, library,
     book.notes = "updated"
     db_session.commit()
 
-    def swap(source, target):
-        if dest in (source, target):
+    def swap(source, target, **kwargs):
+        if dest.name in (source.name, target.name):
             foreign = library / "other.tmp"
             foreign.write_bytes(b"new owner")
             replace(foreign, dest)
-        replace(source, target)
+        replace(source, target, **kwargs)
 
     monkeypatch.setattr(os, "replace", swap)
     result = pack_manga(db_session, book.gid, library)
@@ -484,7 +484,7 @@ def test_displaced_backup_can_be_retried_after_a_name_is_taken(
         foreign.replace(dest)
 
     def intercept_link(source, target, *args, **kwargs):
-        if target == dest and source.suffix == ".tmp":
+        if target.name == dest.name and source.suffix == ".tmp":
             take_name()
         return link(source, target, *args, **kwargs)
 
@@ -583,3 +583,56 @@ def test_alias_redirected_after_selection_never_touches_downloads(
     assert set(downloads.rglob("*")) == before
     assert real.is_dir()
     assert not list(real.iterdir())
+
+
+@pytest.mark.parametrize("previous_file", ["readme.txt", "1.jpg"])
+def test_different_archives_with_same_gid_do_not_replace_each_other(
+    db_session, book, library, previous_file,
+):
+    previous = library / "Artist/Previous.cbz"
+    target = library / "Artist/Book.cbz"
+    target.parent.mkdir(parents=True)
+    for path, name in [(previous, previous_file), (target, "2.jpg")]:
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("ComicInfo.xml", "<ComicInfo><Gid>ehv:1</Gid></ComicInfo>")
+            archive.writestr(name, name.encode())
+    originals = {path: path.read_bytes() for path in (previous, target)}
+    book.packed_path = "Artist/Previous.cbz"
+    db_session.commit()
+    (Path(book.source_path) / "1.jpg").unlink()
+
+    result = pack_manga(db_session, book.gid, library)
+
+    assert not result.success and "冲突" in result.error
+    assert book.status == "organized" and library / book.packed_path == previous
+    assert all(path.read_bytes() == original for path, original in originals.items())
+
+
+@pytest.mark.parametrize("restore", [True, False])
+def test_swapped_real_directory_cannot_redirect_temporary_writes(
+    db_session, book, config, library, monkeypatch, restore,
+):
+    from ehv_organizer import packer
+
+    other = config.ehviewer_download_path / "other"
+    other.mkdir()
+    dest = library / "Artist"
+    moved = library / "Original"
+    dest.mkdir(parents=True)
+    write = packer._write_archive
+
+    def swap(*args, **kwargs):
+        dest.rename(moved)
+        dest.symlink_to(other, target_is_directory=True)
+        try:
+            return write(*args, **kwargs)
+        finally:
+            if restore:
+                dest.unlink()
+                moved.rename(dest)
+
+    monkeypatch.setattr(packer, "_write_archive", swap)
+    result = pack_manga(db_session, book.gid, library, download_root=config.ehviewer_download_path)
+    assert not list(other.iterdir())
+    assert not list(library.rglob("*.tmp"))
+    assert result.success == restore
