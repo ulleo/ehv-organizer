@@ -595,6 +595,13 @@ class _TargetDirectory:
         fd = os.open(self._name(path), os.O_WRONLY | os.O_EXCL | os.O_CREAT, 0o666, dir_fd=self.fd)
         return os.fdopen(fd, "wb")
 
+    def version(self, path: Path) -> tuple | None:
+        try:
+            info = os.stat(self._name(path), dir_fd=self.fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+        return _identity(info)
+
     def unlink(self, path: Path) -> None:
         try:
             os.unlink(self._name(path), dir_fd=self.fd)
@@ -823,9 +830,13 @@ def _pack_record(session: Session, manga: Manga, paths: LibraryPaths, handles: E
         message = f"打包失败: {exc}"
         try:
             if published:
-                if _file_version(dest) not in (None, published):
+                # The path may now refer to a different directory. Check
+                # the same directory handle that will perform the unlink.
+                actual = target.version(dest)
+                if actual == published:
+                    target.unlink(dest)
+                elif actual is not None:
                     raise OSError(f"打包目标已被替换，未覆盖：{rel}")
-                target.unlink(dest)
             if backup:
                 target.link_exclusive(backup, dest)
                 target.unlink(backup)
