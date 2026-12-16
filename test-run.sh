@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# EHV Organizer 测试环境启停脚本
+# EHV Organizer 本地开发启停脚本（沿用本地配置和数据）
 # 用法: ./test-run.sh [start|stop|restart|status]
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -35,6 +35,31 @@ get_pid() {
     fi
 }
 
+# 仅检查监听端口，绝不按端口终止进程。
+check_port() {
+    if lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; then
+        echo -e "${RED}✗ 端口 $1 已被占用，请先检查已有服务。${NC}"
+        return 1
+    fi
+}
+
+start_services() {
+    cd "$PROJECT_DIR" || return 1
+    is_running "$BACKEND_PID_FILE" || check_port 8000 || return 1
+    is_running "$FRONTEND_PID_FILE" || check_port 3000 || return 1
+
+    # npm ci 会清空 node_modules，避免干扰已运行的 Vite。
+    if ! is_running "$FRONTEND_PID_FILE"; then
+        npm ci || return 1
+    fi
+    if ! is_running "$BACKEND_PID_FILE" || ! is_running "$FRONTEND_PID_FILE"; then
+        npm run build || return 1
+    fi
+    start_backend || return 1
+    start_frontend || return 1
+    show_status
+}
+
 # 启动后端
 start_backend() {
     if is_running "$BACKEND_PID_FILE"; then
@@ -42,17 +67,9 @@ start_backend() {
         return 0
     fi
 
-    # 检查端口是否被占用
-    local port_pid=$(lsof -ti :8000 2>/dev/null)
-    if [ -n "$port_pid" ]; then
-        echo -e "${YELLOW}⚠ 端口 8000 被占用，正在停止进程...${NC}"
-        kill $port_pid 2>/dev/null
-        sleep 2
-    fi
-
+    uv sync --frozen || return 1
     echo -e "${GREEN}▶ 启动后端...${NC}"
-    cd "$PROJECT_DIR"
-    nohup uv run ehv-organizer > "$BACKEND_LOG" 2>&1 &
+    nohup uv run --frozen ehv-organizer > "$BACKEND_LOG" 2>&1 &
     local pid=$!
     echo $pid > "$BACKEND_PID_FILE"
 
@@ -77,16 +94,7 @@ start_frontend() {
         return 0
     fi
 
-    # 检查端口是否被占用
-    local port_pid=$(lsof -ti :3000 2>/dev/null)
-    if [ -n "$port_pid" ]; then
-        echo -e "${YELLOW}⚠ 端口 3000 被占用，正在停止进程...${NC}"
-        kill $port_pid 2>/dev/null
-        sleep 2
-    fi
-
     echo -e "${GREEN}▶ 启动前端...${NC}"
-    cd "$PROJECT_DIR/src/ehv_organizer/frontend"
     nohup npm run dev > "$FRONTEND_LOG" 2>&1 &
     local pid=$!
     echo $pid > "$FRONTEND_PID_FILE"
@@ -94,9 +102,8 @@ start_frontend() {
     # 等待启动
     sleep 3
     if is_running "$FRONTEND_PID_FILE"; then
-        local port=$(grep -o 'http://localhost:[0-9]*' "$FRONTEND_LOG" | head -1 | grep -o '[0-9]*$')
         echo -e "${GREEN}✓ 前端启动成功 (PID: $pid)${NC}"
-        echo -e "  地址: http://localhost:${port:-3000}"
+        echo -e "  地址: http://127.0.0.1:3000"
         echo -e "  日志: $FRONTEND_LOG"
         return 0
     else
@@ -163,9 +170,8 @@ show_status() {
     fi
 
     if is_running "$FRONTEND_PID_FILE"; then
-        local port=$(grep -o 'http://localhost:[0-9]*' "$FRONTEND_LOG" 2>/dev/null | head -1 | grep -o '[0-9]*$')
         echo -e "前端: ${GREEN}✓ 运行中${NC} (PID: $(get_pid $FRONTEND_PID_FILE))"
-        echo -e "      http://localhost:${port:-3000}"
+        echo -e "      http://127.0.0.1:3000"
     else
         echo -e "前端: ${RED}✗ 未运行${NC}"
     fi
@@ -175,7 +181,7 @@ show_status() {
 
 # 显示帮助
 show_help() {
-    echo "EHV Organizer 测试环境启停脚本"
+    echo "EHV Organizer 本地开发启停脚本（沿用本地配置和数据）"
     echo ""
     echo "用法: $0 [命令]"
     echo ""
@@ -205,10 +211,7 @@ show_logs() {
 main() {
     case "${1:-help}" in
         start)
-            start_backend
-            start_frontend
-            echo ""
-            show_status
+            start_services
             ;;
         stop)
             stop_frontend
@@ -218,10 +221,7 @@ main() {
             stop_frontend
             stop_backend
             echo ""
-            start_backend
-            start_frontend
-            echo ""
-            show_status
+            start_services
             ;;
         status)
             show_status

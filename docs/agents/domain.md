@@ -2,11 +2,16 @@
 
 本仓库采用单一领域上下文。
 
-## 开始探索前
+## 领域规则与验证入口
 
-- 阅读根目录的 `GLOSSARY.md` 和 `docs/adr/` 中与任务有关的架构决策。
-- 涉及整理规则时查阅 `CONTEXT.md`。入库打包以其第四节和 ADR-0002 为准，ADR-0001 中暂缓 AI 对话的决定仍有效。
-- 文件缺失时直接继续。由 `/domain-modeling` 在术语或决策明确后按需创建。
+- **下载源**是 EhViewer 的只读目录，文件夹开头的数字转换为 `ehv:<数字>`。有导出库时读取其中的元数据，缺少导出库时仍可从文件夹名建档。见 `tests/test_scanner.py` 和 `tests/test_ehviewer_source.py`。
+- **分组和系列**决定目标目录。未分组或 `_unknown` 的漫画不能打包。系列目录以现有成员为准，空系列使用保存的目录。跨目录系列可保留，不参与自动匹配。同目录有多个候选时必须选择具体系列或改名新建。普通章节、章节范围和特典（SP）分别处理，改章不改变排序。见 `tests/test_series_scope_api.py` 和 `tests/test_packer.py`。
+- **状态**包括待整理（`pending`）、已整理（`organized`）、已入库（`packed`）和有错误（`error`）。待重打使用 `organized` 并保留旧路径。仅打包成功或扫描核验通过能授予已入库状态。见 `tests/test_packed_edits.py` 和 `tests/test_scan_packed_consistency.py`。
+- **书库**中每部漫画对应一份 CBZ，根目录内含一份 `ComicInfo.xml`。路径冲突时尝试带 GID 的文件名。即使文件暂缺，数据库记录也占用原路径。重打失败应保留旧件供重试。扫描时，源已消失但旧 CBZ 仍在的作品继续保留。见 `tests/test_pack_collisions.py`、`tests/test_legacy_cbz_rebuild.py` 和 `tests/test_unique_comicinfo.py`。
+
+## 历史文档
+
+若工作区包含 `GLOSSARY.md`、`CONTEXT.md` 和 `docs/adr/`，先阅读相关章节。ADR-0001 暂缓 AI 对话，入库规则详见 `CONTEXT.md` 第四节和 ADR-0002。公开检出缺少这些文件时，按上述规则和测试继续，必要时由 `/domain-modeling` 补充术语或决策。
 
 ## 术语与决策
 
