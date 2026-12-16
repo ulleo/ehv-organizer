@@ -3,21 +3,32 @@ import test from 'node:test';
 import { app } from '../../src/ehv_organizer/frontend/src/app.js';
 
 function setup(t, response = { status: 'started' }) {
-    const { fetch, EventSource } = globalThis;
-    t.after(() => Object.assign(globalThis, { fetch, EventSource }));
+    const { fetch, EventSource, sessionStorage } = globalThis;
+    t.after(() => Object.assign(globalThis, { fetch, EventSource, sessionStorage }));
+    const stored = new Map();
+    globalThis.sessionStorage = {
+        getItem: key => stored.get(key) ?? null,
+        setItem: (key, value) => stored.set(key, String(value)),
+        removeItem: key => stored.delete(key),
+    };
     globalThis.fetch = async () => new Response(JSON.stringify(response));
     const streams = [];
     globalThis.EventSource = class {
-        constructor() { streams.push(this); }
+        static CLOSED = 2;
+        constructor(url) { this.url = url; streams.push(this); }
         close() { this.closed = true; }
-        emit(progress) { this.onmessage?.({ data: JSON.stringify(progress) }); }
+        emit(progress) { return this.onmessage?.({ data: JSON.stringify(progress) }); }
     };
+    return { view: createView(), streams };
+}
+
+function createView() {
     const view = app();
     view.selectedDirectory = { children: [{ gid: 'ehv:42' }, { gid: 'ehv:50' }] };
     view.showToast = (message, type) => { view.toast = { message, type }; };
     view.askConfirm = async () => true;
-    view.loadMangaList = view.loadTreeData = view.updateStats = view.selectManga = () => {};
-    return { view, streams };
+    view.loadMangaList = view.loadTreeData = view.updateStats = () => {};
+    return view;
 }
 
 const partialPack = {
@@ -65,6 +76,19 @@ test('拒绝启动时不接管其他任务的进度或遗留忙碌状态', async
     assert.equal(streams.length, 0);
 });
 
+test('启动失败立即显示原因，刷新不再重复提示失败的任务', async (t) => {
+    const failure = { task_id: 'A', message: '后台线程启动失败' };
+    const { view, streams } = setup(t, { ...failure, status: 'error' });
+    await view.triggerScan();
+    assert.equal(view.taskRunning, false);
+    assert.match(view.toast.message, /后台线程启动失败/);
+    globalThis.fetch = async () => Response.json({ ...failure, status: 'failed' });
+    const reloaded = createView();
+    await reloaded.resumeRunningTask();
+    assert.equal(reloaded.taskProgress.status, 'idle');
+    assert.equal(streams.length, 0);
+});
+
 test('刷新恢复的任务失败时提示原因，旧连接的事件不能覆盖新任务', async (t) => {
     const { view, streams } = setup(t, { status: 'running', phase: 'packing' });
     await view.resumeRunningTask();
@@ -87,14 +111,19 @@ test('单本拉取标签需等到终态才更新详情，错误不报成功', as
     const { view, streams } = setup(t);
     view.selectedManga = { gid: 'ehv:42' };
     let refreshed = 0;
-    view.selectManga = () => { refreshed++; };
+    globalThis.fetch = async url => {
+        if (url === '/api/tags/fetch') return Response.json({ status: 'started' });
+        refreshed++;
+        return Response.json(view.selectedManga);
+    };
     await view.fetchMangaTags();
     assert.equal(refreshed, 0);
     assert.equal(view.fetchingMangaTags, true);
-    streams[0].emit({
+    await streams[0].emit({
         status: 'completed', phase: 'fetching_tags',
         result: { fetched: 0, skipped: 1, errors: ['标签拉取失败'] },
     });
+    assert.equal(refreshed, 1);
     assert.equal(view.fetchingMangaTags, false);
     assert.equal(view.toast.type, 'error');
     assert.match(view.toast.message, /标签拉取失败/);
@@ -130,7 +159,11 @@ test('单本拉取结束不能覆盖用户刚切换到的另一本漫画', async
     const { view, streams } = setup(t);
     view.selectedManga = { gid: 'ehv:42' };
     const refreshed = [];
-    view.selectManga = gid => refreshed.push(gid);
+    globalThis.fetch = async url => {
+        if (url === '/api/tags/fetch') return Response.json({ status: 'started' });
+        refreshed.push(url);
+        return Response.json(view.selectedManga);
+    };
     const start = view.fetchMangaTags();
     view.selectedManga = { gid: 'ehv:50' };
     await start;
@@ -161,4 +194,152 @@ test('恢复时无法建立连接不应遗留运行状态', async (t) => {
     await view.resumeRunningTask();
     assert.equal(view.packingManga, false);
     assert.equal(view.toast.type, 'error');
+});
+
+test('无任务 ID 的旧接口丢失进度时释放忙碌状态并提示核实', async (t) => {
+    const { view, streams } = setup(t);
+    await view.triggerScan();
+    streams[0].emit({ status: 'idle' });
+    assert.equal(view.taskRunning, false);
+    assert.equal(view.toast.type, 'error');
+    assert.ok(streams[0].closed);
+});
+
+test('仅消费本次 POST 返回的任务，忽略其他任务和无 ID 的帧', async (t) => {
+    const { view, streams } = setup(t, { status: 'started', task_id: 'A' });
+    await view.batchPack();
+    assert.equal(streams[0].url, '/api/progress/stream?task_id=A');
+    streams[0].emit({ status: 'failed', task_id: 'B', message: '其他任务' });
+    streams[0].emit(partialPack);
+    assert.ok(view.packingManga);
+    await streams[0].emit({ ...partialPack, task_id: 'A' });
+    assert.match(view.toast.message, /名称冲突/);
+    assert.ok(streams[0].closed);
+    globalThis.fetch = async () => Response.json({ ...partialPack, task_id: 'A' });
+    const reloaded = createView();
+    await reloaded.resumeRunningTask();
+    assert.equal(reloaded.taskProgress.status, 'idle');
+});
+
+test('初始快照迟到时不会覆盖本页已经完成的任务', async (t) => {
+    const { view, streams } = setup(t);
+    const snapshot = Promise.withResolvers();
+    globalThis.fetch = () => snapshot.promise;
+    const resume = view.resumeRunningTask();
+    globalThis.fetch = async () => Response.json({ status: 'started', task_id: 'B' });
+    await view.batchPack();
+    await streams[0].emit({ ...partialPack, task_id: 'B' });
+    snapshot.resolve(Response.json({ task_id: 'A', status: 'running', phase: 'scanning' }));
+    await resume;
+    assert.equal(view.taskProgress.task_id, 'B');
+    assert.equal(view.taskRunning, false);
+    assert.equal(streams.length, 1);
+});
+
+test('浏览器禁用会话存储时仍能按任务 ID 订阅和显示结果', async (t) => {
+    const { view, streams } = setup(t, { status: 'started', task_id: 'A' });
+    globalThis.sessionStorage = undefined;
+    await view.batchPack();
+    assert.equal(streams[0].url, '/api/progress/stream?task_id=A');
+    await streams[0].emit({ ...partialPack, task_id: 'A' });
+    assert.match(view.toast.message, /名称冲突/);
+});
+
+test('刷新期间已完成的任务按 ID 恢复，部分失败只报告一次', async (t) => {
+    const { view, streams } = setup(t, { status: 'started', task_id: 'A' });
+    await view.batchPack();
+    const requests = [];
+    globalThis.fetch = async url => {
+        requests.push(url);
+        return Response.json(url.endsWith('?task_id=A')
+            ? { ...partialPack, task_id: 'A' }
+            : { status: 'failed', task_id: 'B', message: '其他任务' });
+    };
+    const reloaded = createView();
+    await reloaded.resumeRunningTask();
+    assert.equal(reloaded.toast.type, 'error');
+    assert.match(reloaded.toast.message, /1 成功.*1 失败.*名称冲突/);
+    const next = createView();
+    await next.resumeRunningTask();
+    assert.equal(next.taskProgress.status, 'idle');
+    assert.deepEqual(requests, ['/api/scan/progress?task_id=A', '/api/scan/progress']);
+    assert.equal(streams.length, 1);
+});
+
+test('从运行中快照订阅时锁定任务 ID，永久断线后刷新仍能收到失败原因', async (t) => {
+    const { view, streams } = setup(t, { task_id: 'scan', status: 'running', phase: 'scanning' });
+    await view.resumeRunningTask();
+    assert.equal(streams[0].url, '/api/progress/stream?task_id=scan');
+    streams[0].readyState = EventSource.CLOSED;
+    streams[0].onerror();
+    assert.equal(view.taskRunning, false);
+    assert.match(view.toast.message, /刷新/);
+    globalThis.fetch = async () => Response.json({
+        status: 'failed', task_id: 'scan', phase: 'scanning', message: '事务回滚',
+    });
+    const reloaded = createView();
+    await reloaded.resumeRunningTask();
+    assert.equal(reloaded.toast.type, 'error');
+    assert.match(reloaded.toast.message, /事务回滚/);
+});
+
+test('恢复已过期任务给出提示，后续刷新不再请求旧 ID', async (t) => {
+    const { view } = setup(t, { status: 'started', task_id: 'expired' });
+    await view.triggerScan();
+    const requests = [];
+    globalThis.fetch = async url => {
+        requests.push(url);
+        return Response.json({ detail: '任务已过期' }, { status: 404 });
+    };
+    const reloaded = createView();
+    await reloaded.resumeRunningTask();
+    assert.equal(reloaded.toast.type, 'error');
+    assert.equal(reloaded.taskRunning, false);
+    await createView().resumeRunningTask();
+    assert.deepEqual(requests, ['/api/scan/progress?task_id=expired', '/api/scan/progress']);
+});
+
+test('任务运行时打开详情，任务失败也要保留草稿并刷新未编辑字段', async (t) => {
+    const { view, streams } = setup(t);
+    await view.triggerScan();
+    let manga = { gid: 'ehv:42', title: '原题', notes: '旧备注', status: 'packed', tags: [] };
+    globalThis.fetch = async () => Response.json(manga);
+    await view.selectManga(manga.gid);
+    view.editForm.notes = '草稿';
+    view.newTag.name = '输入中';
+    manga = { ...manga, title: '新题', status: 'organized', tags: [{ namespace: 'artist', name: 'A' }] };
+    await streams[0].emit({ status: 'failed', phase: 'scanning', message: '扫描失败' });
+    assert.equal(view.editForm.notes, '草稿');
+    assert.equal(view.newTag.name, '输入中');
+    assert.equal(view.editForm.status, 'organized');
+    assert.equal(view.editForm.title, '新题');
+    assert.equal(view.editForm.tags[0].name, 'A');
+    assert.equal(view.selectedManga.notes, '旧备注');
+    assert.equal(view.selectedManga.status, 'organized');
+});
+
+test('等待任务详情响应时继续编辑或切换漫画，迟到的响应不会覆盖用户操作', async (t) => {
+    const { view, streams } = setup(t);
+    const manga = { gid: 'ehv:42', title: '原题', status: 'packed', tags: [] };
+    globalThis.fetch = async () => Response.json(manga);
+    await view.selectManga(manga.gid);
+    for (const switchBook of [false, true]) {
+        globalThis.fetch = async () => Response.json({ status: 'started' });
+        await view.batchPack();
+        const detail = Promise.withResolvers();
+        globalThis.fetch = () => detail.promise;
+        const refresh = streams.at(-1).emit(partialPack);
+        if (switchBook) {
+            globalThis.fetch = async () => Response.json({ gid: 'ehv:50', title: '另一本' });
+            await view.selectManga('ehv:50');
+        }
+        view.editForm.title = '草稿';
+        view.editForm.tags.push({ namespace: 'artist', name: '手动' });
+        detail.resolve(Response.json({ ...manga, title: '已更新', status: 'organized' }));
+        await refresh;
+        assert.equal(view.selectedManga.gid, switchBook ? 'ehv:50' : manga.gid);
+        assert.equal(view.selectedManga.title, switchBook ? '另一本' : '已更新');
+        assert.equal(view.editForm.title, '草稿');
+        assert.equal(view.editForm.tags[0].name, '手动');
+    }
 });

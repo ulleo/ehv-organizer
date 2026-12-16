@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import threading
 import time
+from collections import deque
+from collections.abc import Callable
+from copy import deepcopy
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
-
-from pydantic import BaseModel
+from uuid import uuid4
 
 
 class TaskStatus(str, Enum):
@@ -22,6 +24,7 @@ class TaskStatus(str, Enum):
 @dataclass
 class ScanProgress:
     """Progress of a scan task."""
+    task_id: str | None = None
     status: TaskStatus = TaskStatus.IDLE
     current: int = 0
     total: int = 0
@@ -35,6 +38,7 @@ class ScanProgress:
     def payload(self) -> dict[str, Any]:
         """Public snapshot shared by the progress endpoint and SSE."""
         return {
+            "task_id": self.task_id,
             "status": self.status.value,
             "current": self.current,
             "total": self.total,
@@ -44,12 +48,26 @@ class ScanProgress:
             "result": self.result,
         }
 
+    def fail(self, message: str) -> None:
+        self.status = TaskStatus.FAILED
+        self.message = message
+        self.completed_at = time.time()
+
+
+class TaskStartError(RuntimeError):
+    """A task was allocated but its worker could not start."""
+
+    def __init__(self, task_id: str, message: str) -> None:
+        super().__init__(message)
+        self.task_id = task_id
+
 
 class ScanTaskManager:
     """Manages background scan tasks with progress tracking."""
 
     def __init__(self) -> None:
         self._progress = ScanProgress()
+        self._recent: deque[ScanProgress] = deque(maxlen=16)
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
 
@@ -57,17 +75,22 @@ class ScanTaskManager:
     def progress(self) -> ScanProgress:
         """Get current progress (thread-safe)."""
         with self._lock:
-            return ScanProgress(
-                status=self._progress.status,
-                current=self._progress.current,
-                total=self._progress.total,
-                phase=self._progress.phase,
-                message=self._progress.message,
-                errors=self._progress.errors.copy(),
-                started_at=self._progress.started_at,
-                completed_at=self._progress.completed_at,
-                result=self._progress.result.copy(),
-            )
+            return deepcopy(self._progress)
+
+    def watch(self, task_id: str | None = None) -> Callable[[], ScanProgress]:
+        """Bind a reader to one task, even if newer tasks evict it from history."""
+        with self._lock:
+            task = self._progress
+            if task_id is not None and task_id != task.task_id:
+                task = next((p for p in self._recent if p.task_id == task_id), None)
+                if task is None:
+                    raise KeyError(task_id)
+
+        def read() -> ScanProgress:
+            with self._lock:
+                return deepcopy(task)
+
+        return read
 
     def update(self, **kwargs: Any) -> None:
         """Update progress (thread-safe)."""
@@ -76,36 +99,44 @@ class ScanTaskManager:
                 if hasattr(self._progress, key):
                     setattr(self._progress, key, value)
 
-    def start(self, target: Any, *args: Any, phase: str = "", **kwargs: Any) -> bool:
-        """Start a background task. Returns False if already running."""
+    def start(self, target: Any, *args: Any, phase: str = "", **kwargs: Any) -> str | None:
+        """Return the new task ID, or None if another task is running."""
         with self._lock:
             if self._progress.status == TaskStatus.RUNNING:
-                return False
+                return None
 
+            if self._progress.task_id is not None:
+                self._recent.append(self._progress)
+            task_id = uuid4().hex
             self._progress = ScanProgress(
+                task_id=task_id,
                 status=TaskStatus.RUNNING,
                 phase=phase,
                 started_at=time.time(),
             )
-            self._thread = threading.Thread(
-                target=self._run_wrapper,
-                args=(target, *args),
-                kwargs=kwargs,
-                daemon=True,
-            )
-            self._thread.start()
-            return True
+            try:
+                self._thread = threading.Thread(
+                    target=self._run_wrapper,
+                    args=(self._progress, target, *args),
+                    kwargs=kwargs,
+                    daemon=True,
+                )
+                self._thread.start()
+            except Exception as exc:
+                self._thread = None
+                self._progress.fail(f"后台线程启动失败：{exc}")
+                raise TaskStartError(task_id, self._progress.message) from exc
+            return task_id
 
-    def _run_wrapper(self, target: Any, *args: Any, **kwargs: Any) -> None:
+    def _run_wrapper(self, task: ScanProgress, target: Any, *args: Any, **kwargs: Any) -> None:
         """Wrapper to catch exceptions and update status."""
         try:
             target(*args, **kwargs)
         except Exception as e:
-            self.update(
-                status=TaskStatus.FAILED,
-                message=f"Task failed: {e}",
-                completed_at=time.time(),
-            )
+            # A previous worker can still be closing its session after complete().
+            with self._lock:
+                if task.status == TaskStatus.RUNNING:
+                    task.fail(f"Task failed: {e}")
 
     def complete(self, result: dict[str, Any] | None = None) -> None:
         """Mark task as completed."""
@@ -117,16 +148,28 @@ class ScanTaskManager:
 
     def fail(self, message: str) -> None:
         """Mark task as failed."""
-        self.update(
-            status=TaskStatus.FAILED,
-            message=message,
-            completed_at=time.time(),
-        )
+        with self._lock:
+            self._progress.fail(message)
 
     def is_running(self) -> bool:
         """Check if task is currently running."""
-        return self.progress.status == TaskStatus.RUNNING
+        with self._lock:
+            return self._progress.status == TaskStatus.RUNNING
 
 
 # Global instance
 scan_task_manager = ScanTaskManager()
+
+
+def start_task_response(
+    target: Callable[[], None], *, phase: str, message: str,
+    busy_message: str = "Another task is in progress", **extra: Any,
+) -> dict[str, Any]:
+    """Share the startup contract across all background task endpoints."""
+    try:
+        task_id = scan_task_manager.start(target, phase=phase)
+    except TaskStartError as exc:
+        return {"status": "error", "message": str(exc), "task_id": exc.task_id}
+    if not task_id:
+        return {"status": "error", "message": busy_message}
+    return {"status": "started", "message": message, "task_id": task_id, **extra}

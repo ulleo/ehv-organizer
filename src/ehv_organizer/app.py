@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 
-from fastapi import FastAPI, Query, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -20,7 +20,7 @@ from .migrate_series_scope import migrate_series_scope
 from .organizer import clear_standalone_specials
 from . import models  # noqa: F401 — register models on Base.metadata before init_db
 from .scanner import scan_directory, fetch_tags_from_exhentai
-from .scan_task import scan_task_manager, TaskStatus
+from .scan_task import scan_task_manager, start_task_response, TaskStatus
 from .tag_sync import TagSyncResult, sync_tags_from_file, get_tag_definitions, delete_tag_definition
 from .routers.manga import create_manga_router
 from .routers.tree import create_tree_router
@@ -156,23 +156,31 @@ def create_app(config_path: str | Path | None = None) -> FastAPI:
             finally:
                 session.close()
 
-        # Start in background
-        if not scan_task_manager.start(_run_scan, phase="scanning"):
-            return {"status": "error", "message": "Scan already in progress"}
-        return {"status": "started", "message": "Scan started"}
+        return start_task_response(
+            _run_scan, phase="scanning", message="Scan started", busy_message="Scan already in progress",
+        )
+
+    def watch_task(task_id: str | None):
+        try:
+            return scan_task_manager.watch(task_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="任务不存在或已过期") from None
 
     @app.get("/api/scan/progress")
-    async def get_scan_progress():
-        """Get current scan progress."""
-        return scan_task_manager.progress.payload()
+    async def get_scan_progress(task_id: str | None = None):
+        """Get the requested task, defaulting to the latest task."""
+        read = watch_task(task_id)
+        return read().payload()
 
     @app.get("/api/progress/stream")
-    async def progress_stream():
+    async def progress_stream(task_id: str | None = None):
         """SSE endpoint for real-time progress updates."""
+        read = watch_task(task_id)
+
         async def event_generator():
             last_progress = None
             while True:
-                progress = scan_task_manager.progress
+                progress = read()
                 if progress != last_progress:
                     yield f"data: {json.dumps(progress.payload())}\n\n"
                     last_progress = progress
@@ -206,10 +214,7 @@ def create_app(config_path: str | Path | None = None) -> FastAPI:
             finally:
                 session.close()
 
-        # Start in background
-        if not scan_task_manager.start(_run_fetch, phase="fetching_tags"):
-            return {"status": "error", "message": "Another task is in progress"}
-        return {"status": "started", "message": "Tag fetching started"}
+        return start_task_response(_run_fetch, phase="fetching_tags", message="Tag fetching started")
 
     @app.post("/api/pack")
     async def pack_all(request: Request):
@@ -250,10 +255,7 @@ def create_app(config_path: str | Path | None = None) -> FastAPI:
             finally:
                 session.close()
 
-        # Start in background
-        if not scan_task_manager.start(_run_pack, phase="packing"):
-            return {"status": "error", "message": "Another task is in progress"}
-        return {"status": "started", "message": "Library pack started", "total": total}
+        return start_task_response(_run_pack, phase="packing", message="Library pack started", total=total)
 
     # ── Tag management API ───────────────────────────────────────
 
