@@ -208,6 +208,15 @@ function reconcileSavedDetail(save, snapshot) {
     // fields and fill in confirmed changes still at their pre-save value.
     const current = mangaEditForm(snapshot);
     const merged = { ...snapshot };
+    // Background fetches preserve manual tags. A snapshot missing a newly
+    // confirmed manual tag predates this edit, even with equal timestamps.
+    const includesTag = (tags, tag) =>
+        tags.some(t => t.namespace === tag.namespace && t.name === tag.name);
+    if (save.unsaved.has('tags') && saved.tags?.some(tag =>
+        (!tag.origin || tag.origin === 'manual') && !includesTag(save.stored.tags, tag)
+        && !includesTag(current.tags, tag))) {
+        merged.tags = saved.tags;
+    }
     for (const [key, value] of Object.entries(mangaEditForm(saved))) {
         if (JSON.stringify(current[key]) === JSON.stringify(save.stored[key])
                 && JSON.stringify(value) !== JSON.stringify(save.stored[key])) {

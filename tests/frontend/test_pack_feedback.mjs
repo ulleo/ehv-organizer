@@ -713,3 +713,46 @@ for (const saveFirst of [true, false]) {
         });
     }
 }
+
+for (const saveFirst of [true, false]) {
+    for (const beforePut of [true, false]) {
+        test(`相同时间戳，${saveFirst ? '保存' : '刷新'}先返回，保护手动标签和${beforePut ? '保存结果' : '后续新增标签'}`, async (t) => {
+            const { view } = setup(t);
+            const manual = { namespace: 'artist', name: '手动', origin: 'manual' };
+            const automatic = { namespace: 'artist', name: '自动', origin: 'exhentai' };
+            const original = { gid: 'ehv:42', status: 'organized', tags: [], updated_at: '2026-12-17T00:00:00' };
+            const saved = { ...original, tags: [manual] };
+            const snapshot = { ...original, tags: beforePut ? [automatic] : [manual, automatic] };
+            globalThis.fetch = async () => Response.json(original);
+            await view.selectManga(original.gid);
+            const save = Promise.withResolvers();
+            const detail = Promise.withResolvers();
+            globalThis.fetch = () => save.promise;
+            view.editForm.tags.push(manual);
+            const saving = view.saveManga();
+            globalThis.fetch = () => detail.promise;
+            const refreshing = view.refreshMangaDetail(original.gid);
+            globalThis.fetch = async () => Response.json({}, { status: 503 });
+            if (!saveFirst) {
+                detail.resolve(Response.json(snapshot));
+                await refreshing;
+            }
+            save.resolve(Response.json(saved));
+            await saving;
+            if (saveFirst) {
+                detail.resolve(Response.json(snapshot));
+                await refreshing;
+            }
+            const expected = beforePut ? saved.tags : snapshot.tags;
+            assert.deepEqual(view.selectedManga.tags, expected);
+            let submitted;
+            globalThis.fetch = async (url, options) => {
+                submitted = JSON.parse(options.body);
+                return Response.json({ ...saved, tags: expected });
+            };
+            view.editForm.title = '改题';
+            await view.saveManga();
+            assert.deepEqual(submitted.tags, expected);
+        });
+    }
+}
