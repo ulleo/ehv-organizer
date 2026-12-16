@@ -2053,12 +2053,16 @@ export function app() {
                     }
                     const name = (selected?.name ?? group.series_name)?.trim();
                     if (!name || name.length > 256) throw new Error('系列名称须为 1–256 个字符');
+                    if (!selected && candidates.length > 1 && name === group.detected_name) {
+                        throw new Error('同目录匹配到多个系列，请选择具体系列或改名新建');
+                    }
                     return {
                         name,
                         target_folder: group.target_folder,
                         existing_series_id: selected?.id ?? null,
-                        detected_name: selected ? group.detected_name : undefined,
-                        candidate_ids: selected ? candidates.map(item => item.id) : undefined,
+                        preview_token: group.preview_token,
+                        detected_name: group.detected_name,
+                        candidate_ids: candidates.map(item => item.id),
                         mangas: group.mangas.map((m, i) => ({
                             gid: m.gid, chapter: m.part || null, sort_order: i,
                         })),

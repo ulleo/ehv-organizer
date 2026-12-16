@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections import defaultdict
 from typing import Annotated
 
@@ -9,10 +11,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, field_validator
 from sqlalchemy.orm import Session, selectinload
 
+from ..database import begin_immediate
 from ..models import Manga, Series, manga_series
 from ..packer import _series_info, mark_stale, sp_label
 from ..organizer import clear_standalone_specials
-from ..series_detector import matching_series
+from ..series_detector import DetectionResult, SeriesGroup, detect_series as _detect_series
 from .dependencies import get_db_session
 
 
@@ -120,6 +123,7 @@ class DetectedSeriesGroup(BaseModel):
     """A detected series with its manga."""
     series_name: str
     mangas: list[DetectedManga]
+    preview_token: str
     existing_series_id: int | None = None  # If matched to an existing series
     target_folder: str | None = None
     existing_series_name: str | None = None
@@ -161,6 +165,11 @@ class ApplySeriesItem(BaseModel):
     target_folder: str | None = None
     detected_name: str | None = None
     candidate_ids: set[int] | None = None
+    preview_token: str | None = None
+
+    @property
+    def has_preview(self) -> bool:
+        return self.preview_token is not None or self.detected_name is not None or self.candidate_ids is not None
 
     @field_validator('name')
     @classmethod
@@ -203,8 +212,59 @@ def _series_by_folder(session: Session) -> dict[str | None, list[dict]]:
     for series in session.query(Series).options(selectinload(Series.mangas).load_only(Manga.target_folder)):
         folders = _series_folders(series)
         if len(folders) == 1:
-            grouped[next(iter(folders))].append({'id': series.id, 'name': series.name})
+            grouped[next(iter(folders))].append({
+                'id': series.id, 'name': series.name,
+                'created_at': series.created_at.isoformat() if series.created_at else None,
+            })
     return grouped
+
+
+def _detection_input(manga: Manga) -> dict:
+    return {'gid': manga.gid, 'title': manga.final_title or manga.title}
+
+
+def _preview_token(folder: str | None, group: SeriesGroup) -> str:
+    """Bind the preview to the effective titles and candidates, including reused SQLite IDs."""
+    members = sorted((m.gid, m.title, m.part) for m in group.mangas)
+    candidates = sorted((c['id'], c['name'], c['created_at']) for c in group.existing_series_candidates)
+    snapshot = json.dumps([folder, group.series_name, members, candidates])
+    return hashlib.sha256(snapshot.encode()).hexdigest()
+
+
+def _check_preview(item: ApplySeriesItem, members: list[Manga], folder: str | None,
+                   existing: list[dict]) -> None:
+    """Derive matches from the current members, never from the submitted series name."""
+    result = _detect_series([_detection_input(m) for m in members], existing)
+    if item.existing_series_id is None:
+        for group in result.series_groups:
+            if len(group.existing_series_candidates) > 1 and item.name == group.series_name:
+                raise HTTPException(status_code=409, detail="同目录匹配到多个系列，请选择具体系列或改名新建")
+        # Legacy clients can create a custom series even from a single work.
+        if not item.has_preview:
+            return
+
+    if len(result.series_groups) != 1 or result.single_works:
+        raise HTTPException(status_code=409, detail="系列成员已变化，请重新检测")
+    group = result.series_groups[0]
+    if item.preview_token is not None and item.preview_token != _preview_token(folder, group):
+        raise HTTPException(status_code=409, detail="系列预览已失效，请重新检测")
+    if item.detected_name is not None and item.detected_name != group.series_name:
+        raise HTTPException(status_code=409, detail="检测名称已变化，请重新检测")
+    # Older direct calls can assign chapters manually without detection fields.
+    if item.has_preview or 'target_folder' in item.model_fields_set:
+        parts = {m.gid: m.part for m in group.mangas}
+        if any((item.preview_token is not None or 'chapter' in m.model_fields_set)
+               and m.chapter != parts[m.gid] for m in item.mangas):
+            raise HTTPException(status_code=409, detail="检测章节已变化，请重新检测")
+
+    candidates = group.existing_series_candidates
+    if item.candidate_ids is not None and item.candidate_ids != {c['id'] for c in candidates}:
+        raise HTTPException(status_code=409, detail="候选系列已变化，请重新检测并选择系列")
+    if item.existing_series_id is not None:
+        if len(candidates) > 1 and (item.detected_name is None or item.candidate_ids is None):
+            raise HTTPException(status_code=409, detail="同目录匹配到多个系列，请重新检测并选择系列")
+        if not any(c['id'] == item.existing_series_id and c['name'].strip() == item.name for c in candidates):
+            raise HTTPException(status_code=409, detail="所选系列已变化，请重新检测并选择系列")
 
 
 def _name_conflicts(session: Session, name: str, folders: set[str | None],
@@ -585,8 +645,6 @@ def create_series_router() -> APIRouter:
         Tries to match detected series to existing series.
         """
         try:
-            from ..series_detector import DetectionResult, detect_series as _detect_series
-
             # Get existing series list
             existing_series = _series_by_folder(session)
 
@@ -600,10 +658,7 @@ def create_series_router() -> APIRouter:
             for gid in dict.fromkeys(req.gids):
                 manga = session.query(Manga).filter(Manga.gid == gid).first()
                 if manga:
-                    mangas_by_folder[manga.target_folder].append({
-                        'gid': manga.gid,
-                        'title': manga.final_title or manga.title,
-                    })
+                    mangas_by_folder[manga.target_folder].append(_detection_input(manga))
 
             # Run detection with existing series info
             result = DetectionResult()
@@ -624,6 +679,7 @@ def create_series_router() -> APIRouter:
                 series_groups=[
                     DetectedSeriesGroup(
                         series_name=group.series_name,
+                        preview_token=_preview_token(folder, group),
                         mangas=[
                             DetectedManga(
                                 gid=m.gid,
@@ -678,34 +734,27 @@ def create_series_router() -> APIRouter:
             created = 0
             linked = 0
             linked_gids = []
-            # Compare against the preview before this batch creates any new series.
-            existing_series = (_series_by_folder(session)
-                               if any(item.existing_series_id is not None for item in req.series) else {})
+            # Keep SQLite writers out between confirmation checks and linking.
+            begin_immediate(session)
+            existing_series = _series_by_folder(session)
 
             for series_item in req.series:
                 members = [session.get(Manga, item.gid) for item in series_item.mangas]
-                if not members or any(m is None for m in members):
-                    raise HTTPException(status_code=400, detail="系列成员为空或漫画已不存在，请重新检测")
+                if not members:
+                    raise HTTPException(status_code=409 if series_item.has_preview else 400,
+                                        detail="系列成员为空，请重新检测")
+                if any(m is None for m in members):
+                    raise HTTPException(status_code=409, detail="漫画已不存在，请重新检测")
                 folders = {m.target_folder for m in members}
-                if len(folders) != 1:
-                    raise HTTPException(status_code=400, detail="检测系列不能跨目录，请重新检测")
-                folder = next(iter(folders))
-                if ('target_folder' in series_item.model_fields_set
-                        and series_item.target_folder != folder):
+                if 'target_folder' in series_item.model_fields_set and folders != {series_item.target_folder}:
                     raise HTTPException(status_code=409, detail="漫画目录已改变，请重新检测")
+                if len(folders) != 1:
+                    raise HTTPException(status_code=409 if series_item.has_preview else 400,
+                                        detail="检测系列不能跨目录，请重新检测")
+                folder = next(iter(folders))
+                _check_preview(series_item, members, folder, existing_series[folder])
                 if series_item.existing_series_id is not None:
                     series = session.get(Series, series_item.existing_series_id)
-                    if series is None or _series_folders(series) != {folder}:
-                        raise HTTPException(status_code=409, detail="已有系列不属于当前目录，请重新检测")
-                    candidates = matching_series(
-                        series_item.detected_name or series.name, existing_series[folder],
-                    )
-                    current_ids = {candidate['id'] for candidate in candidates}
-                    # Older previews could only express a unique match.
-                    preview_ids = series_item.candidate_ids if series_item.candidate_ids is not None else {series.id}
-                    if (series.id not in current_ids or preview_ids != current_ids
-                            or (series_item.detected_name is not None and series.name.strip() != series_item.name)):
-                        raise HTTPException(status_code=409, detail="候选系列已变化，请重新检测并选择系列")
                 else:
                     if _name_conflicts(session, series_item.name, {folder}):
                         raise HTTPException(status_code=409, detail="该目录下已有同名系列，请修改名称或选择加入已有系列")
@@ -714,39 +763,24 @@ def create_series_router() -> APIRouter:
                     session.flush()
                     created += 1
 
-                # A preview can become stale while another operation assigns a member.
-                for member in members:
-                    links = session.execute(manga_series.select().where(
-                        manga_series.c.manga_gid == member.gid)).fetchall()
-                    if any(link.series_id != series.id for link in links):
-                        raise HTTPException(status_code=409, detail="漫画已加入其他系列，请重新检测")
-
-                # Link manga to series
                 for manga_item in series_item.mangas:
-                    # Check if manga exists
-                    manga = session.query(Manga).filter(Manga.gid == manga_item.gid).first()
-                    if not manga:
+                    links = session.execute(manga_series.select().where(
+                        manga_series.c.manga_gid == manga_item.gid)).fetchall()
+                    if links:
+                        if series_item.has_preview or any(link.series_id != series.id for link in links):
+                            raise HTTPException(status_code=409, detail="漫画已加入系列，请重新检测")
+                        # A repeated direct call for the same link is idempotent.
                         continue
 
-                    # Check if already linked
-                    existing_link = session.execute(
-                        manga_series.select().where(
-                            (manga_series.c.manga_gid == manga_item.gid) &
-                            (manga_series.c.series_id == series.id)
-                        )
-                    ).first()
-
-                    if not existing_link:
-                        stmt = manga_series.insert().values(
-                            manga_gid=manga_item.gid,
-                            series_id=series.id,
-                            chapter=manga_item.chapter,
-                            sort_order=manga_item.sort_order,
-                        )
-                        session.execute(stmt)
-                        session.expire(series, ['mangas'])
-                        linked += 1
-                        linked_gids.append(manga_item.gid)
+                    session.execute(manga_series.insert().values(
+                        manga_gid=manga_item.gid,
+                        series_id=series.id,
+                        chapter=manga_item.chapter,
+                        sort_order=manga_item.sort_order,
+                    ))
+                    session.expire(series, ['mangas'])
+                    linked += 1
+                    linked_gids.append(manga_item.gid)
 
             # Newly linked members get series-style pack paths
             mark_stale(session, *linked_gids)
