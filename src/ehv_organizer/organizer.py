@@ -257,8 +257,10 @@ def organize_manga(db_session: Session, gid: str) -> OrganizeResult:
             manga.target_folder = result.suggested_folder
         # 整理重跑只有改变了打包路径（分组/标题）才回退 packed，否则保持绿色
         path_changed = manga.target_folder != old_folder or manga.final_title != old_title
-        if manga.status != 'packed' or path_changed:
+        if manga.status != 'packed':
             manga.status = 'organized'
+        elif path_changed:
+            mark_stale(db_session, manga.gid)
         db_session.commit()
 
     return result

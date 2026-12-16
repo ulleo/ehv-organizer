@@ -562,7 +562,7 @@ def create_tree_router() -> APIRouter:
             for manga in all_manga:
                 if manga.status == 'pending':
                     pending_manga.append(manga)
-                elif manga.status == 'organized':
+                elif manga.status in ('organized', 'error'):
                     organized_manga.append(manga)
                 elif manga.status == 'packed':
                     packed_manga.append(manga)

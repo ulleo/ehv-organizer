@@ -14,12 +14,14 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import zipfile
 import zlib
 from copy import copy
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 from xml.etree import ElementTree as ET
 
 from sqlalchemy.orm import Session
@@ -195,14 +197,31 @@ def _path_candidates(session: Session, manga: Manga) -> list[str]:
     return [f"{base}.cbz", f"{base} [{gid}].cbz"]
 
 
-def _owns_artifact(session: Session, manga: Manga, kavita_root: Path, rel: str) -> bool:
-    """Require positive ownership, with no contradictory ComicInfo identity."""
-    path = kavita_root / rel
-    if not path.is_file() or path.is_symlink():
+def _exclusive_library_path(session: Session, manga: Manga, root: Path, rel: str) -> bool:
+    """A library file belongs to one record even when temporarily missing."""
+    path = root / rel
+    if Path(rel).is_absolute() or '..' in Path(rel).parts or path.is_symlink():
         return False
-    if session.query(Manga.gid).filter(
+    try:
+        resolved = path.resolve()
+        if not resolved.is_relative_to(root.resolve()):
+            return False
+        if manga.source_path and resolved.is_relative_to(Path(manga.source_path).resolve()):
+            return False
+    except (OSError, RuntimeError):
+        return False
+    return session.query(Manga.gid).filter(
         Manga.packed_path == rel, Manga.gid != manga.gid
-    ).first():
+    ).first() is None
+
+
+def _can_use_path(session: Session, manga: Manga, kavita_root: Path, rel: str) -> bool:
+    if not _exclusive_library_path(session, manga, kavita_root, rel):
+        return False
+    path = kavita_root / rel
+    if not path.exists():
+        return True
+    if not path.is_file():
         return False
     known = manga.packed_path == rel
     try:
@@ -227,11 +246,11 @@ def _resolve_rel_path(session: Session, manga: Manga, kavita_root: Path) -> str:
     old = manga.packed_path
     candidates = _path_candidates(session, manga)
     if old in candidates:
-        return old  # overwrite in place
+        # Prefer the recorded name, including its GID suffix, if still ours.
+        candidates.remove(old)
+        candidates.insert(0, old)
     for cand in candidates:
-        if not (kavita_root / cand).exists() or _owns_artifact(
-            session, manga, kavita_root, cand
-        ):
+        if _can_use_path(session, manga, kavita_root, cand):
             return cand
     raise ValueError("名称冲突：普通名称和 GID 后缀名称均被占用，请调整标题或分组")
 
@@ -404,6 +423,31 @@ def build_comicinfo(session: Session, manga: Manga) -> bytes:
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
 
+def packed_problem(session: Session, manga: Manga, root: Path) -> str | None:
+    """Use the same evidence to restore green on scan and skip a batch item."""
+    rel = manga.packed_path
+    if not rel or not (root / rel).is_file():
+        return "CBZ 不存在"
+    if not _exclusive_library_path(session, manga, root, rel):
+        return "CBZ 路径不安全或被其他记录占用"
+    if (not manga.target_folder or manga.target_folder == "_unknown"
+            or rel not in _path_candidates(session, manga)):
+        return "CBZ 路径与当前整理结果不一致"
+    try:
+        with zipfile.ZipFile(root / rel) as archive:
+            metadata = [entry for entry in archive.infolist()
+                        if entry.filename.casefold() == "comicinfo.xml"]
+            if len(metadata) != 1:
+                return "ComicInfo 元数据缺失或存在多个同名条目"
+            stored = archive.read(metadata[0])
+        if stored != build_comicinfo(session, manga):
+            return "ComicInfo 与当前数据库不一致"
+    except (OSError, zipfile.BadZipFile, KeyError, ValueError, RuntimeError,
+            EOFError, zlib.error) as exc:
+        return f"CBZ 元数据无法读取：{exc}"
+    return None
+
+
 # ── CBZ writing ───────────────────────────────────────────────────
 
 
@@ -415,7 +459,7 @@ def _atomic_write_cbz(dest: Path, write_entries) -> None:
     ComicInfo.xml pays for compression and opts into DEFLATED itself.
     """
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(dest.name + ".tmp")
+    tmp = dest.with_name(f".ehv-{uuid4().hex}.tmp")
     try:
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as zf:
             write_entries(zf)
@@ -437,15 +481,37 @@ def _prune_empty_parents(directory: Path, stop_at: Path) -> None:
         directory = directory.parent
 
 
-def _cleanup_old_artifact(manga: Manga, kavita_root: Path, new_rel: str) -> None:
-    """Delete the previous CBZ when the path changed; prune empty dirs."""
-    old_rel = manga.packed_path
-    if not old_rel or old_rel == new_rel:
-        return
-    old_abs = kavita_root / old_rel
-    if old_abs.is_file():
-        old_abs.unlink()
-        _prune_empty_parents(old_abs.parent, kavita_root)
+def _backup_target(dest: Path) -> Path | None:
+    """Keep an existing target recoverable until SQLite accepts the new path."""
+    if not dest.exists():
+        return None
+    backup = dest.with_name(f".ehv-{uuid4().hex}.bak")
+    try:
+        os.link(dest, backup)
+    except OSError:
+        # Some library volumes do not support hard links.
+        try:
+            shutil.copy2(dest, backup)
+        except OSError:
+            backup.unlink(missing_ok=True)
+            raise
+    return backup
+
+
+def _cleanup_after_commit(
+    previous: Path, identity: os.stat_result, root: Path, result: PackResult,
+) -> None:
+    """A failed cleanup must not undo a committed pack or stop its batch."""
+    try:
+        if not previous.exists():
+            return
+        if not os.path.samestat(identity, previous.lstat()):
+            result.skipped.append(f"文件已变化，保留旧件：{previous.relative_to(root)}")
+            return
+        previous.unlink()
+        _prune_empty_parents(previous.parent, root)
+    except OSError as exc:
+        result.skipped.append(f"旧件清理失败：{previous.relative_to(root)}（{exc}）")
 
 
 def _pack_from_source(manga: Manga, dest: Path, xml_bytes: bytes) -> PackResult:
@@ -514,6 +580,20 @@ def pack_manga(session: Session, gid: str, kavita_root: Path) -> PackResult:
     manga = session.query(Manga).filter(Manga.gid == gid).first()
     if manga is None:
         return PackResult(gid=gid, success=False, error=f"Manga not found: {gid}")
+    result = _pack_record(session, manga, kavita_root)
+    # A failed repair must not leave a missing or foreign archive green.
+    if not result.success and manga.status == "packed" and packed_problem(session, manga, kavita_root):
+        try:
+            mark_stale(session, gid)
+            session.commit()
+        except Exception as exc:
+            session.rollback()
+            result.error = f"{result.error}；更新待重打状态失败：{exc}"
+    return result
+
+
+def _pack_record(session: Session, manga: Manga, kavita_root: Path) -> PackResult:
+    gid = manga.gid
     # Load tags before zip writing so relationship access can't fail mid-write
     _ = [t.tag_definition for t in manga.tags]
 
@@ -531,7 +611,7 @@ def pack_manga(session: Session, gid: str, kavita_root: Path) -> PackResult:
             error="源目录不存在，且没有已打包的 CBZ 可供重建（先扫描或恢复源目录）",
         )
 
-    if old_abs and old_abs.exists() and not _owns_artifact(
+    if old_abs and (old_abs.exists() or old_abs.is_symlink()) and not _can_use_path(
         session, manga, kavita_root, manga.packed_path
     ):
         return PackResult(
@@ -547,23 +627,55 @@ def pack_manga(session: Session, gid: str, kavita_root: Path) -> PackResult:
     dest = kavita_root / rel
     xml_bytes = build_comicinfo(session, manga)
 
+    # For a move the old path remains the recovery copy. An in-place
+    # replacement (or another owned destination) also needs a rollback copy.
+    backup = None
     try:
+        old_stat = old_abs.lstat() if old_abs and old_abs != dest and old_abs.exists() else None
+        backup = _backup_target(dest)
         if has_source:
             result = _pack_from_source(manga, dest, xml_bytes)
         else:
             result = _rebuild_from_cbz(manga, dest, old_abs, xml_bytes)
-    except Exception as e:
-        return PackResult(gid=gid, success=False, error=f"打包失败: {e}")
-
-    _cleanup_old_artifact(manga, kavita_root, rel)
+    except Exception as exc:
+        message = f"打包失败: {exc}"
+        if backup:
+            try:
+                backup.unlink(missing_ok=True)
+            except OSError as cleanup_error:
+                message += f"；备份清理失败：{cleanup_error}"
+        return PackResult(gid=gid, success=False, error=message)
 
     manga.packed_path = rel
     manga.status = "packed"
+    published = None
     try:
+        published = dest.lstat()
         session.commit()
-    except Exception as e:
+    except Exception as exc:
         session.rollback()
-        return PackResult(gid=gid, success=False, error=f"数据库更新失败: {e}")
+        message = f"数据库更新失败: {exc}"
+        try:
+            if (dest.exists() or dest.is_symlink()) and (
+                published is None or not os.path.samestat(published, dest.lstat())
+            ):
+                raise OSError(f"打包目标已被替换，未覆盖：{rel}")
+            if backup:
+                os.replace(backup, dest)
+            else:
+                dest.unlink(missing_ok=True)
+                _prune_empty_parents(dest.parent, kavita_root)
+        except OSError as rollback_error:
+            message += f"；请检查文件 {(backup or dest).relative_to(kavita_root)}：{rollback_error}"
+        return PackResult(gid=gid, success=False, error=message)
+
+    if backup:
+        try:
+            backup.unlink()
+        except OSError as exc:
+            result.skipped.append(f"备份清理失败：{backup.relative_to(kavita_root)}（{exc}）")
+    if old_stat:
+        _cleanup_after_commit(old_abs, old_stat, kavita_root, result)
 
     # Report path relative to kavita_library
     result.path = rel
@@ -602,12 +714,9 @@ def pack_batch(
             errors.append(f"{gid}: manga not found")
             continue
 
-        # Skip packed manga whose path wouldn't change (incl. the gid-suffix
-        # variant it may already occupy) — the green invariant holds
-        if manga.status == "packed" and manga.packed_path:
-            if manga.packed_path in _path_candidates(session, manga):
-                skipped_unchanged += 1
-                continue
+        if manga.status == "packed" and packed_problem(session, manga, kavita_root) is None:
+            skipped_unchanged += 1
+            continue
 
         # One manga should belong to at most one series — report anomalies
         rows = session.execute(
@@ -644,8 +753,8 @@ def packable_gids(session: Session) -> list[str]:
     """All manga eligible for whole-library packing.
 
     Grouped manga only (target_folder set and not _unknown); status is
-    deliberately not filtered — packed members are cheap to re-check and
-    get skipped by pack_batch's unchanged-skip, while pending manga with
+    deliberately not filtered — pack_batch verifies each packed member
+    before skipping it, while pending manga with
     a placement are packable per the single-pack rule.
     """
     return [

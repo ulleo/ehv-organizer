@@ -2,12 +2,14 @@
 
 import asyncio
 import struct
+from pathlib import Path
 import zipfile
 
 import pytest
 
 from ehv_organizer.models import Manga
-from ehv_organizer.packer import pack_manga
+from ehv_organizer.packer import pack_manga, pack_batch
+from ehv_organizer.scanner import scan_directory
 
 
 @pytest.fixture
@@ -221,3 +223,99 @@ async def test_corrupt_compressed_metadata_fails_safely_and_batch_continues(
     assert detail['status'] == 'packed'
     with zipfile.ZipFile(library / detail['packed_path']) as archive:
         assert archive.read('1.jpg') == b'page one'
+
+
+def test_missing_cbz_still_reserves_its_path_across_scan_and_repack(
+    db_session, manga, library, config, tmp_path,
+):
+    config.ehviewer_download_path.mkdir()
+    source = config.ehviewer_download_path / '42-Book'
+    Path(manga.source_path).rename(source)
+    manga.source_path = str(source)
+    db_session.commit()
+    assert pack_manga(db_session, manga.gid, library).success
+    old_rel = manga.packed_path
+    (library / old_rel).rename(tmp_path / 'offline.cbz')
+    assert scan_directory(config, db_session).stale_packed == 1
+    assert manga.packed_path == old_rel
+
+    other = Manga(gid='ehv:50', title='Book', final_title='Book', target_folder='Artist',
+                  source_path=str(source), status='organized')
+    db_session.add(other)
+    db_session.commit()
+    result = pack_manga(db_session, other.gid, library)
+    assert result.path == 'Artist/Book [ehv_50].cbz'
+    assert pack_manga(db_session, manga.gid, library).path == old_rel
+    assert pack_manga(db_session, other.gid, library).path == result.path
+    for book in [manga, other]:
+        with zipfile.ZipFile(library / book.packed_path) as archive:
+            assert book.gid.encode() in archive.read('ComicInfo.xml')
+
+
+def test_both_names_reserved_even_when_no_file_exists(db_session, manga, library):
+    for index, rel in enumerate(['Artist/Book.cbz', 'Artist/Book [ehv_42].cbz']):
+        db_session.add(Manga(gid=f'ehv:{index}', title='Other', source_path='', packed_path=rel))
+    db_session.commit()
+    result = pack_manga(db_session, manga.gid, library)
+    assert not result.success and '冲突' in result.error
+    assert not list(library.rglob('*.cbz'))
+    assert manga.packed_path is None
+
+
+def test_shared_missing_previous_path_is_not_reused(db_session, manga, library):
+    manga.packed_path = 'Artist/Book.cbz'
+    db_session.add(Manga(gid='ehv:77', title='Other', source_path='', packed_path=manga.packed_path))
+    db_session.commit()
+    result = pack_manga(db_session, manga.gid, library)
+    assert result.path == 'Artist/Book [ehv_42].cbz'
+    assert not (library / 'Artist/Book.cbz').exists()
+
+
+@pytest.mark.parametrize('conflict', ['shared', 'foreign', 'symlink'])
+def test_failed_repair_cannot_leave_invalid_archive_green(db_session, manga, library, conflict):
+    assert pack_manga(db_session, manga.gid, library).success
+    rel = manga.packed_path
+    path = library / rel
+    if conflict == 'shared':
+        db_session.add(Manga(gid='ehv:99', title='Other', source_path='', packed_path=rel))
+        db_session.commit()
+    elif conflict == 'foreign':
+        write_cbz(path, 'ehv:99')
+    else:
+        copy = library / 'other.cbz'
+        path.rename(copy)
+        path.symlink_to(copy)
+    original = path.read_bytes()
+
+    result = pack_batch(db_session, [manga.gid], library)
+    assert result.failed == 1 and not result.skipped_unchanged
+    db_session.refresh(manga)
+    assert manga.status == 'organized'
+    assert manga.packed_path == rel
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize('old', [False, True])
+def test_library_link_to_source_never_writes_or_removes_downloads(db_session, manga, library, old):
+    source = Path(manga.source_path)
+    (library / 'Artist').symlink_to(source, target_is_directory=True)
+    if old:
+        manga.packed_path = 'Artist/Book.cbz'
+        write_cbz(source / 'Book.cbz', manga.gid)
+        manga.final_title = 'Renamed'
+        db_session.commit()
+    original = {p.name: p.read_bytes() for p in source.iterdir()}
+
+    result = pack_manga(db_session, manga.gid, library)
+    assert not result.success
+    assert {p.name: p.read_bytes() for p in source.iterdir()} == original
+
+
+@pytest.mark.anyio
+async def test_single_pack_rejected_during_background_operation(client, manga, library, monkeypatch):
+    from ehv_organizer.scan_task import scan_task_manager
+
+    monkeypatch.setattr(scan_task_manager, 'is_running', lambda: True)
+    response = await client.post(f'/api/manga/{manga.gid}/pack')
+    assert response.status_code == 409
+    assert not list(library.rglob('*.cbz'))

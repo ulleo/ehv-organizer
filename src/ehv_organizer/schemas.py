@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -117,7 +119,9 @@ class MangaUpdateRequest(BaseModel):
     url: str | None = None
     category: str | None = None
     language: str | None = None
-    status: str | None = None
+    status: Literal["pending", "organized", "error", "packed"] | None = Field(
+        default=None, description="仅可设置待整理、已整理或有错误。兼容旧表单，忽略 packed 和 null。",
+    )
     notes: str | None = None
     is_special: bool | None = None
     tags: list[TagUpdate] | None = None
