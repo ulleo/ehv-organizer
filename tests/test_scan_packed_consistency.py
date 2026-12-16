@@ -255,3 +255,27 @@ async def test_scan_and_batch_pack_complete_state_transition(
     await wait_for_task()
     assert (await client.get(f"/api/manga/{manga.gid}")).json()["status"] == "packed"
     assert (await client.get("/api/tree")).json()["stats"]["packed"] == 1
+
+
+@pytest.mark.parametrize('change', ['missing', 'different-xml'])
+def test_batch_verifies_green_archives_even_without_a_rescan(
+    config, db_session, packed_scan_manga, change,
+):
+    from ehv_organizer.packer import pack_batch
+
+    manga, _ = packed_scan_manga
+    library = config.kavita_library_path
+    path = library / manga.packed_path
+    with zipfile.ZipFile(path) as archive:
+        previous = archive.read('ComicInfo.xml')
+    if change == 'missing':
+        path.unlink()
+    else:
+        with zipfile.ZipFile(path, 'w') as archive:
+            archive.writestr('ComicInfo.xml', previous.replace(b'>ja<', b'>en<'))
+
+    result = pack_batch(db_session, [manga.gid], library)
+    assert (result.packed, result.skipped_unchanged, result.failed) == (1, 0, 0)
+    with zipfile.ZipFile(path) as archive:
+        assert archive.read('ComicInfo.xml') == previous
+    assert pack_batch(db_session, [manga.gid], library).skipped_unchanged == 1

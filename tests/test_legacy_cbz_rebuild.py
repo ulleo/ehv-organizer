@@ -166,3 +166,106 @@ async def test_failed_rebuild_keeps_old_archive_and_database_pointer(
     if failure != "corrupt-content":
         with zipfile.ZipFile(old) as archive:
             assert {name: archive.read(name) for name in CONTENT} == CONTENT
+
+
+@pytest.mark.parametrize("move", [True, False], ids=["rename", "in-place"])
+@pytest.mark.parametrize("with_source", [True, False], ids=["source", "no-source"])
+def test_database_rejection_keeps_archive_through_scan_and_retry(
+    db_session, config, legacy_manga, move, with_source,
+):
+    from sqlalchemy import text
+    from ehv_organizer.scanner import scan_directory
+
+    root, old = make_legacy_archive(legacy_manga, config, [zipfile.ZIP_DEFLATED] * 3)
+    original = old.read_bytes()
+    source = config.ehviewer_download_path / "303-Legacy"
+    if with_source:
+        source.mkdir()
+        for name, data in CONTENT.items():
+            (source / name).write_bytes(data)
+        legacy_manga.source_path = str(source)
+    legacy_manga.status = "organized"
+    legacy_manga.notes = "Updated notes"
+    if move:
+        legacy_manga.final_title = "Renamed"
+    db_session.commit()
+    db_session.execute(text("""
+        CREATE TRIGGER block_pack BEFORE UPDATE ON manga
+        WHEN NEW.status = 'packed' BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END
+    """))
+    db_session.commit()
+
+    failed = pack_manga(db_session, legacy_manga.gid, root)
+    assert not failed.success and "synthetic failure" in failed.error
+    assert list(root.rglob("*.cbz")) == [old]
+    assert old.read_bytes() == original
+    assert legacy_manga.packed_path == "Artist A/Legacy.cbz"
+    assert legacy_manga.status == "organized"
+    db_session.execute(text("DROP TRIGGER block_pack"))
+    db_session.commit()
+    assert scan_directory(config, db_session).removed == 0
+
+    result = pack_manga(db_session, legacy_manga.gid, root)
+    assert result.success and result.rebuild == (not with_source)
+    if with_source:
+        assert {f.name: f.read_bytes() for f in source.iterdir()} == CONTENT
+    with zipfile.ZipFile(root / result.path) as archive:
+        assert {name: archive.read(name) for name in CONTENT} == CONTENT
+        xml = ET.fromstring(archive.read("ComicInfo.xml"))
+        assert xml.findtext("Title") == ("Renamed" if move else "Legacy")
+        assert xml.findtext("Notes") == "Updated notes"
+    assert list(root.rglob("*.cbz")) == [root / result.path]
+
+
+def test_failure_to_remove_old_archive_reports_warning_after_commit(
+    db_session, config, legacy_manga, monkeypatch,
+):
+    root, old = make_legacy_archive(legacy_manga, config, [zipfile.ZIP_STORED] * 3)
+    original = old.read_bytes()
+    legacy_manga.final_title = "Renamed"
+    legacy_manga.notes = "Updated notes"
+    legacy_manga.status = "organized"
+    db_session.commit()
+    original_unlink = Path.unlink
+
+    def reject_old(path, **kwargs):
+        if path == old:
+            raise PermissionError("old file busy")
+        return original_unlink(path, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", reject_old)
+    result = pack_manga(db_session, legacy_manga.gid, root)
+    assert result.success and any("Legacy.cbz" in s for s in result.skipped)
+    db_session.refresh(legacy_manga)
+    assert legacy_manga.packed_path == "Artist A/Renamed.cbz"
+    assert_rebuilt(root / legacy_manga.packed_path, "Renamed")
+    assert old.read_bytes() == original
+
+
+@pytest.mark.parametrize("move", [True, False])
+def test_rollback_does_not_replace_another_writers_file(
+    db_session, config, legacy_manga, monkeypatch, move,
+):
+    root, old = make_legacy_archive(legacy_manga, config, [zipfile.ZIP_STORED] * 3)
+    original = old.read_bytes()
+    dest = old.with_name("Renamed.cbz") if move else old
+    legacy_manga.status = "organized"
+    legacy_manga.final_title = dest.stem
+    db_session.commit()
+
+    def replace_before_rejection():
+        other = root / "other.tmp"
+        other.write_bytes(b"another writer")
+        other.replace(dest)
+        raise RuntimeError("commit failed")
+
+    monkeypatch.setattr(db_session, "commit", replace_before_rejection)
+    result = pack_manga(db_session, legacy_manga.gid, root)
+    assert not result.success
+    assert dest.read_bytes() == b"another writer"
+    if move:
+        assert old.read_bytes() == original
+    else:
+        backup, = root.rglob("*.bak")
+        assert backup.read_bytes() == original
+        assert backup.name in result.error

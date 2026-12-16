@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import re
-import zipfile
-import zlib
 
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -13,7 +11,7 @@ from .config import Config
 from .ehviewer_source import category_name, load as load_ehviewer
 from .exhentai import ExhentaiResult, _split_tags, fetch_gallery_with_retry
 from .models import Manga, Tag
-from .packer import _path_candidates, build_comicinfo, mark_stale
+from .packer import _path_candidates, build_comicinfo, mark_stale, packed_problem
 from .tag_sync import get_or_create_tag_definition
 
 
@@ -308,25 +306,7 @@ def scan_directory(config: Config, db_session: Session, progress_manager=None) -
         # Tag links were inserted by foreign key; reload the relationship
         # before rendering current metadata in this same scan.
         db_session.expire(manga, ["tags"])
-        cbz_path = kavita_library / manga.packed_path if manga.packed_path else None
-        problem = None
-        if cbz_path is None or not cbz_path.is_file():
-            problem = "CBZ 不存在"
-        elif (not manga.target_folder or manga.target_folder == "_unknown"
-              or manga.packed_path not in _path_candidates(db_session, manga)):
-            problem = "CBZ 路径与当前整理结果不一致"
-        else:
-            try:
-                with zipfile.ZipFile(cbz_path) as zf:
-                    metadata = [info for info in zf.infolist()
-                                if info.filename.casefold() == "comicinfo.xml"]
-                    if len(metadata) != 1:
-                        raise ValueError("ComicInfo 元数据缺失或存在多个同名条目")
-                    stored = zf.read(metadata[0])
-                if stored != build_comicinfo(db_session, manga):
-                    problem = "ComicInfo 与当前数据库不一致"
-            except (OSError, zipfile.BadZipFile, KeyError, ValueError, RuntimeError, EOFError, zlib.error) as exc:
-                problem = f"CBZ 元数据无法读取：{exc}"
+        problem = packed_problem(db_session, manga, kavita_library)
         if problem:
             if manga.status == "packed":
                 stale_packed += mark_stale(db_session, manga.gid)
@@ -463,9 +443,21 @@ def fetch_tags_from_exhentai(
             skipped += 1
             continue
 
-        # Update titles if available (never overwrite existing values with empty)
+        # Without a final title, some paths and ComicInfo use the raw title.
+        # Regular numbered chapters may use neither, so compare actual output.
+        title_affects_pack = False
         if exhentai_result.title:
-            manga.title = exhentai_result.title
+            if (manga.status == 'packed' and not manga.final_title
+                    and manga.title != exhentai_result.title):
+                old_paths = _path_candidates(db_session, manga)
+                old_xml = build_comicinfo(db_session, manga)
+                manga.title = exhentai_result.title
+                title_affects_pack = (
+                    _path_candidates(db_session, manga) != old_paths
+                    or build_comicinfo(db_session, manga) != old_xml
+                )
+            else:
+                manga.title = exhentai_result.title
         if exhentai_result.title_jpn:
             manga.title_japanese = exhentai_result.title_jpn
 
@@ -515,14 +507,11 @@ def fetch_tags_from_exhentai(
             ))
             tags_changed = True
 
-        # Tag content changed → the packed CBZ is no longer consistent
-        # with the DB; roll back to organized（待重打）. Origin refreshes
-        # don't count — they never reach ComicInfo.xml.
-        if tags_changed and manga.status == 'packed':
-            manga.status = 'organized'
-
         # Commit after each manga
         try:
+            # Origin refreshes alone never reach ComicInfo.xml.
+            if manga.status == 'packed' and (tags_changed or title_affects_pack):
+                mark_stale(db_session, gid)
             db_session.commit()
             fetched += 1
         except Exception as e:

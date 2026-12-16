@@ -1607,6 +1607,7 @@ export function app() {
                 // Convert empty strings back to null for optional fields
                 const updateData = {};
                 for (const [key, value] of Object.entries(this.editForm)) {
+                    if (key === 'status' && (value === 'packed' || value === this.selectedManga.status)) continue;
                     if (key === 'tags') {
                         // Include tags in update
                         updateData.tags = value;

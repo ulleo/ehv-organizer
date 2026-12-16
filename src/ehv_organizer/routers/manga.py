@@ -20,7 +20,7 @@ from ..schemas import (
 )
 from ..tag_sync import get_or_create_tag_definition
 from ..organizer import OrganizeResult, organize_manga, batch_organize_manga, BatchOrganizeResult
-from ..packer import pack_manga as _pack_one, pack_batch
+from ..packer import mark_stale, pack_manga as _pack_one, pack_batch
 from ..scan_task import scan_task_manager, TaskStatus
 from .dependencies import get_db_session
 
@@ -277,6 +277,8 @@ def create_manga_router() -> APIRouter:
         skipped entries. Ungrouped manga (_unknown / no target folder)
         are rejected.
         """
+        if scan_task_manager.is_running():
+            raise HTTPException(status_code=409, detail="已有后台任务正在运行，请稍后再打包")
         session = request.app.state.SessionLocal()
         try:
             from ..models import Manga
@@ -373,7 +375,7 @@ def create_manga_router() -> APIRouter:
     ):
         """Update manga information.
 
-        Only provided fields will be updated; null values are ignored.
+        Only packing and scan reconciliation can grant packed status.
         Tags can be updated by providing a list of {namespace, name} objects.
         """
         try:
@@ -413,6 +415,10 @@ def create_manga_router() -> APIRouter:
             # Update basic fields
             update_data = update.model_dump(exclude_unset=True)
             update_data.pop('tags', None)  # Handle tags separately
+            # Legacy forms echo the old status even after a chapter change.
+            # Save their edits without restoring an unverified green state.
+            if update.status in (None, 'packed'):
+                update_data.pop('status', None)
 
             for field, value in update_data.items():
                 setattr(manga, field, value)
@@ -457,7 +463,7 @@ def create_manga_router() -> APIRouter:
                 after_keys = {(t.namespace, t.name) for t in update.tags}
                 changed = after_keys != before_tag_keys
             if changed and manga.status == 'packed':
-                manga.status = 'organized'
+                mark_stale(session, gid)
 
             session.commit()
             session.refresh(manga)

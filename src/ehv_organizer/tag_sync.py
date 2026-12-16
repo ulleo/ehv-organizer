@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from .config import Config
 from .models import Tag, TagDefinition
+from .packer import format_tag, mark_stale
 
 
 # ── Pydantic models ──────────────────────────────────────────────
@@ -60,6 +61,20 @@ def _parse_tag_key(tag_key: str) -> tuple[str, str]:
     if len(parts) != 2:
         raise ValueError(f"Invalid tag key format: {tag_key}")
     return parts[0], parts[1]
+
+
+def _set_translation(tag_def: TagDefinition, display_name: str) -> bool:
+    """Return whether the translation changes the generated ComicInfo fields."""
+    before = format_tag(tag_def)
+    tag_def.display_name = display_name
+    return format_tag(tag_def) != before
+
+
+def _invalidate_translations(session: Session, definition_ids: list[int]) -> None:
+    if not definition_ids:
+        return
+    affected = session.query(Tag.manga_gid).filter(Tag.tag_def_id.in_(definition_ids)).distinct()
+    mark_stale(session, *(gid for (gid,) in affected))
 
 
 # ── Main sync function ───────────────────────────────────────────
@@ -112,6 +127,7 @@ def sync_tags_from_file(
     total = len(translations)
     imported = 0
     updated = 0
+    changed_definitions = []
     errors: list[str] = []
 
     # Sync each tag
@@ -136,7 +152,8 @@ def sync_tags_from_file(
         if existing:
             # Update display name if changed
             if existing.display_name != display_name:
-                existing.display_name = display_name
+                if _set_translation(existing, display_name):
+                    changed_definitions.append(existing.id)
                 updated += 1
         else:
             # Create new tag definition
@@ -151,6 +168,7 @@ def sync_tags_from_file(
 
     # Commit changes
     try:
+        _invalidate_translations(db_session, changed_definitions)
         db_session.commit()
     except Exception as e:
         db_session.rollback()
@@ -322,8 +340,8 @@ def update_tag_definition(
     if not tag_def:
         return None
 
-    if display_name is not None:
-        tag_def.display_name = display_name
+    if display_name is not None and _set_translation(tag_def, display_name):
+        _invalidate_translations(db_session, [tag_def.id])
 
     db_session.commit()
     return tag_def
