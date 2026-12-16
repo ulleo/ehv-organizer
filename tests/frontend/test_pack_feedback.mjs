@@ -580,3 +580,88 @@ for (const saveFirst of [true, false]) {
         assert.deepEqual(saves[1].tags, latest.tags);
     });
 }
+
+for (const failedFirst of [true, false]) {
+    test(`保存失败时保留待重试草稿，${failedFirst ? '保存失败' : '后台刷新'}先返回`, async (t) => {
+        const { view } = setup(t);
+        const original = { gid: 'ehv:42', notes: '原备注', status: 'packed', tags: [] };
+        globalThis.fetch = async () => Response.json(original);
+        await view.selectManga(original.gid);
+        const save = Promise.withResolvers();
+        const detail = Promise.withResolvers();
+        view.editForm.notes = '待重试';
+        view.editForm.tags.push({ namespace: 'artist', name: '作者' });
+        globalThis.fetch = () => save.promise;
+        const saving = view.saveManga();
+        globalThis.fetch = () => detail.promise;
+        const refresh = view.refreshMangaDetail(original.gid);
+        if (failedFirst) {
+            save.resolve(Response.json({}, { status: 503 }));
+            await saving;
+        }
+        detail.resolve(Response.json({ ...original, status: 'organized' }));
+        await refresh;
+        if (!failedFirst) {
+            save.resolve(Response.json({}, { status: 503 }));
+            await saving;
+        }
+        assert.match(view.toast.message, /保存失败/);
+        assert.equal(view.editForm.status, 'organized');
+        assert.equal(view.editForm.notes, '待重试');
+        assert.equal(view.editForm.tags[0].name, '作者');
+        let retry;
+        globalThis.fetch = async (url, options) => {
+            retry = JSON.parse(options.body);
+            return Response.json({ ...original, ...retry });
+        };
+        await view.saveManga();
+        assert.equal(retry.notes, '待重试');
+        assert.equal(retry.tags[0].name, '作者');
+    });
+}
+
+test('补读失败且后台迟到快照仍为保存前数据时，保留已确认的备注和标签', async (t) => {
+    const { view } = setup(t);
+    const original = { gid: 'ehv:42', notes: '原备注', status: 'packed', tags: [] };
+    const saved = { ...original, notes: '新备注', status: 'organized', tags: [{ namespace: 'artist', name: 'A' }] };
+    globalThis.fetch = async () => Response.json(original);
+    await view.selectManga(original.gid);
+    const save = Promise.withResolvers();
+    const detail = Promise.withResolvers();
+    view.editForm.notes = saved.notes;
+    view.editForm.tags = saved.tags;
+    globalThis.fetch = () => save.promise;
+    const saving = view.saveManga();
+    globalThis.fetch = () => detail.promise;
+    const refresh = view.refreshMangaDetail(original.gid);
+    globalThis.fetch = async () => Response.json({}, { status: 503 });
+    save.resolve(Response.json(saved));
+    await saving;
+    detail.resolve(Response.json(original));
+    await refresh;
+    assert.equal(view.editForm.notes, saved.notes);
+    assert.equal(view.editForm.tags[0].name, 'A');
+    assert.equal(view.editForm.status, 'organized');
+    assert.equal(view.selectedManga.notes, saved.notes);
+});
+
+test('保存时重开同一本，刷新已保存内容并保留新表单草稿', async (t) => {
+    const { view } = setup(t);
+    const original = { gid: 'ehv:42', notes: 'A', title: '旧标题', status: 'packed' };
+    const saved = { ...original, notes: 'B', status: 'organized' };
+    globalThis.fetch = async () => Response.json(original);
+    await view.selectManga(original.gid);
+    const save = Promise.withResolvers();
+    globalThis.fetch = () => save.promise;
+    view.editForm.notes = saved.notes;
+    const saving = view.saveManga();
+    globalThis.fetch = async () => Response.json(original);
+    await view.selectManga(original.gid);
+    view.editForm.title = '标题草稿';
+    globalThis.fetch = async () => Response.json(saved);
+    save.resolve(Response.json(saved));
+    await saving;
+    assert.equal(view.editForm.notes, saved.notes);
+    assert.equal(view.editForm.status, saved.status);
+    assert.equal(view.editForm.title, '标题草稿');
+});
