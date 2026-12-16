@@ -213,12 +213,7 @@ export function app() {
         },
 
         // ── Task State ────────────────────────────────────────
-        scanning: false,
-        fetchingTags: false,
-        organizingManga: false,
-        fetchingMangaTags: false,
         packingSingle: false,
-        packingManga: false,
         taskProgress: {
             status: 'idle',
             current: 0,
@@ -226,12 +221,13 @@ export function app() {
             phase: '',
             message: '',
         },
-        taskProgressInterval: null,
         eventSource: null,
-        _pendingScanResolve: null,
-        _pendingFetchResolve: null,
-        _pendingOrganizeResolve: null,
-        _pendingPackResolve: null,
+        get taskRunning() { return this.taskProgress.status === 'running'; },
+        get scanning() { return this.taskRunning && ['scanning', 'importing'].includes(this.taskProgress.phase); },
+        get fetchingTags() { return this.taskRunning && this.taskProgress.phase === 'fetching_tags'; },
+        get fetchingMangaTags() { return this.fetchingTags && this.taskProgress.total === 1; },
+        get organizingManga() { return this.taskRunning && this.taskProgress.phase === 'organizing'; },
+        get packingManga() { return this.taskRunning && this.taskProgress.phase === 'packing'; },
 
         // ── Dashboard Stats ────────────────────────────────────
         stats: {
@@ -647,168 +643,122 @@ export function app() {
             }
         },
 
-        // ── Scan ───────────────────────────────────────────────
-        // Task flags and the SSE connection live only in this page's
-        // memory. After a refresh (or when a task was started in another
-        // tab) the backend may still be running it — re-attach: restore
-        // the matching flag, the progress state and the SSE stream so
-        // the progress bar shows again and completion still refreshes.
+        // ── Background tasks ────────────────────────────────────
         async resumeRunningTask() {
-            let p;
+            let progress;
             try {
-                p = await API.getScanProgress();
+                progress = await API.getScanProgress();
             } catch {
+                // The initial snapshot is optional when the server is offline.
                 return;
             }
-            if (!p || p.status !== 'running') return;
+            if (this.taskRunning || progress.status !== 'running') return;
+            this.taskProgress = progress;
+            this.startTaskProgressPolling();
+        },
 
-            this.taskProgress = p;
+        async startTask(phase, message, start, total = 0) {
+            if (this.taskRunning) {
+                this.showToast('已有任务正在运行，请稍后再试', 'info');
+                return;
+            }
+            const detailGid = this.selectedManga?.gid;
+            this.taskProgress = { status: 'running', current: 0, total, phase, message };
+            try {
+                const response = await start();
+                if (response.status !== 'started') throw new Error(response.message || '任务未启动');
+            } catch (e) {
+                this.taskProgress = { status: 'failed', phase, message: e.message };
+                this.showToast('启动任务失败：' + e.message, 'error');
+                return;
+            }
+            // The first SSE frame is the latest snapshot, even when the
+            // worker has already finished by the time the POST returns.
+            this.startTaskProgressPolling(detailGid);
+        },
 
-            const finish = (msg) => {
-                this.showToast(msg, 'success');
-                this.loadMangaList();
+        triggerScan() {
+            return this.startTask('scanning', '正在扫描目录...', () => API.scan());
+        },
+
+        triggerFetchTags() {
+            return this.startTask('fetching_tags', '正在准备拉取标签...', () => API.fetchTags());
+        },
+
+        startTaskProgressPolling(detailGid) {
+            const lostConnection = () => {
+                this.stopTaskProgressPolling();
+                this.taskProgress = { status: 'failed', message: '进度连接已关闭，请刷新页面确认任务结果' };
+                this.showToast(this.taskProgress.message, 'error');
+            };
+            try {
+                this.eventSource = new EventSource('/api/progress/stream');
+            } catch {
+                lostConnection();
+                return;
+            }
+            const source = this.eventSource;
+            source.onmessage = (event) => {
+                if (this.eventSource !== source) return;
+                let progress;
+                try {
+                    progress = JSON.parse(event.data);
+                } catch {
+                    return;
+                }
+                this.taskProgress = progress;
+                if (this.taskRunning) return;
+
+                this.stopTaskProgressPolling();
+                this.showTaskResult();
+                this.loadMangaList(this.listPage);
                 this.loadTreeData();
                 this.updateStats();
-                if (this.selectedManga) this.selectManga(this.selectedManga.gid);
-            };
-
-            switch (p.phase) {
-                case 'scanning':
-                    this.scanning = true;
-                    this._pendingScanResolve = () => finish('扫描完成');
-                    break;
-                case 'fetching_tags':
-                    this.fetchingTags = true;
-                    this._pendingFetchResolve = () => finish('标签拉取完成');
-                    break;
-                case 'organizing':
-                    this.organizingManga = true;
-                    this._pendingOrganizeResolve = () => finish('批量整理完成');
-                    break;
-                case 'packing':
-                    this.packingManga = true;
-                    this._pendingPackResolve = () => finish('打包完成');
-                    break;
-                default:
-                    // Running without a known phase — still follow the
-                    // stream so the completion refresh happens
-                    break;
-            }
-
-            this.startTaskProgressPolling();
-        },
-
-        async triggerScan() {
-            if (this.scanning || this.fetchingTags) return;
-            this.scanning = true;
-            this.taskProgress = { status: 'running', current: 0, total: 0, phase: 'scanning', message: '正在扫描目录...' };
-
-            // Start SSE for progress
-            this.startTaskProgressPolling();
-
-            try {
-                const result = await API.scan();
-                if (result.status === 'error') {
-                    this.showToast(result.message, 'error');
-                    this.scanning = false;
-                    return;
-                }
-                // Wait for SSE to show completion
-                this._pendingScanResolve = () => {
-                    this.showToast('扫描完成', 'success');
-                    this.loadMangaList();
-                    this.loadTreeData();
-                    this.updateStats();
-                };
-            } catch (e) {
-                this.showToast('扫描失败: ' + e.message, 'error');
-                this.stopTaskProgressPolling();
-                this.scanning = false;
-            }
-        },
-
-        async triggerFetchTags() {
-            if (this.scanning || this.fetchingTags) return;
-            this.fetchingTags = true;
-            this.taskProgress = { status: 'running', current: 0, total: 0, phase: 'fetching_tags', message: '正在准备拉取标签...' };
-
-            // Start SSE for progress
-            this.startTaskProgressPolling();
-
-            try {
-                const result = await API.fetchTags();
-                if (result.status === 'error') {
-                    this.showToast(result.message, 'error');
-                    this.stopTaskProgressPolling();
-                    this.fetchingTags = false;
-                    return;
-                }
-                // Wait for SSE to show completion
-                this._pendingFetchResolve = () => {
-                    this.showToast('标签拉取完成', 'success');
-                    this.loadMangaList();
-                    this.loadTreeData();
-                };
-            } catch (e) {
-                this.showToast('标签拉取失败: ' + e.message, 'error');
-                this.stopTaskProgressPolling();
-                this.fetchingTags = false;
-            }
-        },
-
-        startTaskProgressPolling() {
-            // Close any existing SSE connection
-            this.stopTaskProgressPolling();
-
-            // Use SSE for real-time updates
-            this.eventSource = new EventSource('/api/progress/stream');
-            this.eventSource.onmessage = (event) => {
-                try {
-                    const progress = JSON.parse(event.data);
-                    this.taskProgress = progress;
-                    if (progress.status !== 'running') {
-                        this.stopTaskProgressPolling();
-                        // Call pending resolve functions
-                        if (this._pendingScanResolve) {
-                            this._pendingScanResolve();
-                            this._pendingScanResolve = null;
-                            this.scanning = false;
-                        }
-                        if (this._pendingFetchResolve) {
-                            this._pendingFetchResolve();
-                            this._pendingFetchResolve = null;
-                            this.fetchingTags = false;
-                        }
-                        if (this._pendingOrganizeResolve) {
-                            this._pendingOrganizeResolve();
-                            this._pendingOrganizeResolve = null;
-                            this.organizingManga = false;
-                        }
-                        if (this._pendingPackResolve) {
-                            this._pendingPackResolve();
-                            this._pendingPackResolve = null;
-                            this.packingManga = false;
-                        }
-                    }
-                } catch (e) {
-                    // Ignore parse errors
+                if (this.selectedManga && (!detailGid || detailGid === this.selectedManga.gid)) {
+                    this.selectManga(this.selectedManga.gid);
                 }
             };
-            this.eventSource.onerror = () => {
-                // Reconnect after a short delay if needed
-                setTimeout(() => {
-                    if (this.taskProgress.status === 'running') {
-                        this.startTaskProgressPolling();
-                    }
-                }, 1000);
+            source.onerror = () => {
+                // EventSource reconnects automatically on transient failures.
+                if (this.eventSource === source && source.readyState === EventSource.CLOSED) lostConnection();
             };
         },
 
         stopTaskProgressPolling() {
-            if (this.eventSource) {
-                this.eventSource.close();
-                this.eventSource = null;
+            const source = this.eventSource;
+            if (!source) return;
+            source.onmessage = source.onerror = null;
+            source.close();
+            this.eventSource = null;
+        },
+
+        showTaskResult() {
+            const { status, phase, message, result } = this.taskProgress;
+            if (status !== 'completed' || !result) {
+                this.showToast(message || '任务未完成，请刷新页面确认', 'error');
+                return;
             }
+            const { errors = [], warnings = [] } = result;
+            let summary = '任务完成';
+            let type = warnings.length ? 'info' : 'success';
+            if (phase === 'packing') {
+                summary = `打包完成：${result.packed} 成功 / ${result.skipped_unchanged} 跳过 / ${result.failed} 失败`;
+                if (result.failed) type = 'error';
+            } else if (phase === 'organizing') {
+                summary = `批量整理完成：${result.success} 成功 / ${result.failed} 失败`;
+                if (result.failed) type = 'error';
+            } else if (phase === 'fetching_tags') {
+                summary = `标签拉取完成：${result.fetched} 成功 / ${result.skipped} 跳过`;
+                if (errors.length) type = 'error';
+                else if (result.skipped) type = 'info';
+            } else if (phase === 'scanning' || phase === 'importing') {
+                summary = result.stale_packed || result.restored_packed ? message : '扫描完成';
+                // Scan diagnostics include recoveries and degraded imports.
+                if (errors.length) type = 'info';
+            }
+            const preview = items => items.length <= 3 ? items :
+                [...items.slice(0, 3), `另有 ${items.length - 3} 条`];
+            this.showToast([summary, ...preview(errors), ...preview(warnings)].join('；'), type);
         },
 
         // ── Clock ──────────────────────────────────────────────
@@ -880,7 +830,11 @@ export function app() {
             try {
                 const result = await API.getTree();
                 this.treeData = result.root;
+                this.nodeMap = {};
                 this.buildNodeMap(this.treeData);
+                if (this.selectedDirectory) {
+                    this.selectedDirectory = this.nodeMap[this.selectedDirectory.id] ?? null;
+                }
             } catch (e) {
                 this.showToast('加载目录树失败', 'error');
             }
@@ -1471,25 +1425,10 @@ export function app() {
             this.editForm.tags.splice(index, 1);
         },
 
-        async fetchMangaTags() {
-            if (!this.selectedManga || this.fetchingMangaTags) return;
-            this.fetchingMangaTags = true;
-            this.taskProgress = { status: 'running', current: 0, total: 1, phase: 'fetching_tags', message: '正在拉取标签...' };
-
-            // Start polling for progress
-            this.startTaskProgressPolling();
-
-            try {
-                await API.fetchTags([this.selectedManga.gid]);
-                await this.selectManga(this.selectedManga.gid);
-                this.showToast('标签拉取成功', 'success');
-            } catch (e) {
-                this.showToast('标签拉取失败: ' + e.message, 'error');
-            } finally {
-                this.stopTaskProgressPolling();
-                this.fetchingMangaTags = false;
-                this.taskProgress.status = 'idle';
-            }
+        fetchMangaTags() {
+            if (!this.selectedManga) return;
+            const gid = this.selectedManga.gid;
+            return this.startTask('fetching_tags', '正在拉取标签...', () => API.fetchTags([gid]), 1);
         },
 
         async organizeManga() {
@@ -1520,29 +1459,8 @@ export function app() {
             }
 
             const gids = mangaList.map(m => m.gid);
-            this.fetchingTags = true;
-            this.taskProgress = { status: 'running', current: 0, total: gids.length, phase: 'fetching_tags', message: `正在拉取 ${gids.length} 本漫画的标签...` };
-
-            // Start SSE for progress
-            this.startTaskProgressPolling();
-
-            try {
-                const result = await API.fetchTags(gids);
-                if (result.status === 'error') {
-                    this.showToast(result.message, 'error');
-                    this.fetchingTags = false;
-                    return;
-                }
-                // Wait for SSE to show completion
-                this._pendingFetchResolve = () => {
-                    this.showToast('批量拉取完成', 'success');
-                    this.loadTreeData();
-                };
-            } catch (e) {
-                this.showToast('批量拉取失败: ' + e.message, 'error');
-                this.stopTaskProgressPolling();
-                this.fetchingTags = false;
-            }
+            return this.startTask('fetching_tags', `正在拉取 ${gids.length} 本漫画的标签...`,
+                () => API.fetchTags(gids), gids.length);
         },
 
         async batchOrganize() {
@@ -1554,30 +1472,8 @@ export function app() {
             }
 
             const gids = mangaList.map(m => m.gid);
-            this.organizingManga = true;
-            this.taskProgress = { status: 'running', current: 0, total: gids.length, phase: 'organizing', message: `正在整理 ${gids.length} 本漫画...` };
-
-            // Start SSE for progress
-            this.startTaskProgressPolling();
-
-            try {
-                const result = await API.batchOrganizeManga(gids);
-                if (result.status === 'error') {
-                    this.showToast(result.message, 'error');
-                    this.organizingManga = false;
-                    return;
-                }
-                // Wait for SSE to show completion
-                this._pendingOrganizeResolve = () => {
-                    this.showToast('批量整理完成', 'success');
-                    this.loadTreeData();
-                    this.updateStats();
-                };
-            } catch (e) {
-                this.showToast('批量整理失败: ' + e.message, 'error');
-                this.stopTaskProgressPolling();
-                this.organizingManga = false;
-            }
+            return this.startTask('organizing', `正在整理 ${gids.length} 本漫画...`,
+                () => API.batchOrganizeManga(gids), gids.length);
         },
 
         // ── Packing ────────────────────────────────────────────
@@ -1593,34 +1489,42 @@ export function app() {
             return '';
         },
 
+        // Chapter edits and packing update persisted state independently of the draft.
+        async refreshMangaStatus(gid) {
+            const updated = await API.getManga(gid);
+            if (this.selectedManga?.gid !== gid) return;
+            if (this.editForm.status === this.selectedManga.status) {
+                this.editForm.status = updated.status;
+            }
+            this.selectedManga = updated;
+        },
+
         async packManga() {
             if (!this.selectedManga || this.packingSingle) return;
+            const gid = this.selectedManga.gid;
             this.packingSingle = true;
+            let message;
+            let type = 'success';
             try {
-                const r = await API.packManga(this.selectedManga.gid);
+                const r = await API.packManga(gid);
                 const extra = r.skipped?.length ? `（${r.skipped.join('；')}）` : '';
-                this.showToast(`已打包: ${r.path}（${r.pages} 页）${extra}`, 'success');
-                // Refresh detail (status/packed_path), tree and stats
-                await this.selectManga(this.selectedManga.gid);
-                await this.loadMangaList(this.listPage);
-                await this.loadTreeData();
-                await this.updateStats();
+                message = `已打包: ${r.path}（${r.pages} 页）${extra}`;
             } catch (e) {
-                this.showToast('打包失败: ' + e.message, 'error');
+                message = '打包失败: ' + e.message;
+                type = 'error';
+            }
+
+            // Even a failed repair can move a broken archive out of packed.
+            try {
+                await Promise.all([this.refreshMangaStatus(gid), this.loadMangaList(this.listPage),
+                    this.loadTreeData(), this.updateStats()]);
+            } catch (e) {
+                message += '；详情刷新失败: ' + e.message;
+                if (type === 'success') type = 'info';
             } finally {
                 this.packingSingle = false;
             }
-        },
-
-        showPackResult() {
-            const { status, result, message } = this.taskProgress;
-            if (status !== 'completed' || !result) {
-                this.showToast(message || '打包未完成', 'error');
-                return;
-            }
-            const summary = `打包完成：${result.packed} 成功 / ${result.skipped_unchanged} 跳过 / ${result.failed} 失败`;
-            const details = (result.errors || []).join('；');
-            this.showToast(details ? `${summary}；${details}` : summary, result.failed ? 'error' : 'success');
+            this.showToast(message, type);
         },
 
         async batchPack() {
@@ -1632,32 +1536,8 @@ export function app() {
             }
 
             const gids = mangaList.map(m => m.gid);
-            this.packingManga = true;
-            this.taskProgress = { status: 'running', current: 0, total: gids.length, phase: 'packing', message: `正在打包 ${gids.length} 本漫画...` };
-
-            // Start SSE for progress
-            this.startTaskProgressPolling();
-
-            try {
-                const result = await API.batchPackManga(gids);
-                if (result.status === 'error') {
-                    this.showToast(result.message, 'error');
-                    this.packingManga = false;
-                    return;
-                }
-                // Wait for SSE to show completion
-                this._pendingPackResolve = () => {
-                    this.showPackResult();
-                    this.loadTreeData();
-                    this.updateStats();
-                    // Refresh the open detail view if visible
-                    if (this.selectedManga) this.selectManga(this.selectedManga.gid);
-                };
-            } catch (e) {
-                this.showToast('批量打包失败: ' + e.message, 'error');
-                this.stopTaskProgressPolling();
-                this.packingManga = false;
-            }
+            return this.startTask('packing', `正在打包 ${gids.length} 本漫画...`,
+                () => API.batchPackManga(gids), gids.length);
         },
 
         async packAll() {
@@ -1670,31 +1550,7 @@ export function app() {
             });
             if (!ok) return;
 
-            this.packingManga = true;
-            this.taskProgress = { status: 'running', current: 0, total: 0, phase: 'packing', message: '正在准备全库打包...' };
-
-            // Start SSE for progress
-            this.startTaskProgressPolling();
-
-            try {
-                const result = await API.packAll();
-                if (result.status === 'error') {
-                    this.showToast(result.message, 'error');
-                    this.packingManga = false;
-                    return;
-                }
-                // Wait for SSE to show completion
-                this._pendingPackResolve = () => {
-                    this.showPackResult();
-                    this.loadTreeData();
-                    this.updateStats();
-                    if (this.selectedManga) this.selectManga(this.selectedManga.gid);
-                };
-            } catch (e) {
-                this.showToast('全库打包失败: ' + e.message, 'error');
-                this.stopTaskProgressPolling();
-                this.packingManga = false;
-            }
+            return this.startTask('packing', '正在准备全库打包...', () => API.packAll());
         },
 
         async openSourcePath() {

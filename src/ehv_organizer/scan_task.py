@@ -25,12 +25,24 @@ class ScanProgress:
     status: TaskStatus = TaskStatus.IDLE
     current: int = 0
     total: int = 0
-    phase: str = ""  # "scanning", "fetching_tags", "importing"
+    phase: str = ""
     message: str = ""
     errors: list[str] = field(default_factory=list)
     started_at: float = 0.0
     completed_at: float = 0.0
     result: dict[str, Any] = field(default_factory=dict)
+
+    def payload(self) -> dict[str, Any]:
+        """Public snapshot shared by the progress endpoint and SSE."""
+        return {
+            "status": self.status.value,
+            "current": self.current,
+            "total": self.total,
+            "phase": self.phase,
+            "message": self.message,
+            "errors": self.errors,
+            "result": self.result,
+        }
 
 
 class ScanTaskManager:
@@ -64,7 +76,7 @@ class ScanTaskManager:
                 if hasattr(self._progress, key):
                     setattr(self._progress, key, value)
 
-    def start(self, target: Any, *args: Any, **kwargs: Any) -> bool:
+    def start(self, target: Any, *args: Any, phase: str = "", **kwargs: Any) -> bool:
         """Start a background task. Returns False if already running."""
         with self._lock:
             if self._progress.status == TaskStatus.RUNNING:
@@ -72,6 +84,7 @@ class ScanTaskManager:
 
             self._progress = ScanProgress(
                 status=TaskStatus.RUNNING,
+                phase=phase,
                 started_at=time.time(),
             )
             self._thread = threading.Thread(
