@@ -455,7 +455,84 @@ test('换书途中旧书刷新不能取消换书，切换目录后迟到的选�
     assert.equal(view.selectedManga, null);
 });
 
+test('任务刷新后移除新增标签，保存后的补读不能重新添加', async (t) => {
+    const { view } = setup(t);
+    const original = { gid: 'ehv:42', tags: [] };
+    const latest = { ...original, tags: [{ namespace: 'artist', name: 'A' }] };
+    globalThis.fetch = async () => Response.json(original);
+    await view.selectManga(original.gid);
+    const save = Promise.withResolvers();
+    globalThis.fetch = () => save.promise;
+    const saving = view.saveManga();
+    globalThis.fetch = async () => Response.json(latest);
+    await view.refreshMangaDetail(original.gid);
+    assert.equal(view.editForm.tags[0].name, 'A');
+    view.removeTag(0);
+    save.resolve(Response.json(original));
+    await saving;
+    assert.deepEqual(view.editForm.tags, []);
+    assert.equal(view.selectedManga.tags[0].name, 'A');
+});
+
+test('保存后的补读失败时仍接收先前发起的任务刷新，改题不清空新标签', async (t) => {
+    const { view } = setup(t);
+    const original = { gid: 'ehv:42', tags: [], status: 'packed' };
+    const latest = { ...original, tags: [{ namespace: 'artist', name: 'A' }], status: 'organized' };
+    globalThis.fetch = async () => Response.json(original);
+    await view.selectManga(original.gid);
+    const save = Promise.withResolvers();
+    const detail = Promise.withResolvers();
+    globalThis.fetch = () => save.promise;
+    const saving = view.saveManga();
+    globalThis.fetch = () => detail.promise;
+    const refresh = view.refreshMangaDetail(original.gid);
+    globalThis.fetch = async () => Response.json({}, { status: 503 });
+    save.resolve(Response.json(original));
+    await saving;
+    assert.match(view.toast.message, /刷新失败/);
+    detail.resolve(Response.json(latest));
+    await refresh;
+    assert.equal(view.editForm.status, 'organized');
+    let update;
+    globalThis.fetch = async (url, options) => {
+        update = JSON.parse(options.body);
+        return Response.json(latest);
+    };
+    view.editForm.title = '改题';
+    await view.saveManga();
+    assert.deepEqual(update.tags, latest.tags);
+});
+
 for (const saveFirst of [true, false]) {
+    test(`保存时将备注改回原值，${saveFirst ? '保存' : '任务刷新'}响应先到都应保留这次修改`, async (t) => {
+        const { view } = setup(t);
+        const original = { gid: 'ehv:42', notes: '原备注' };
+        const saved = { ...original, notes: '保存的备注' };
+        globalThis.fetch = async () => Response.json(original);
+        await view.selectManga(original.gid);
+        const save = Promise.withResolvers();
+        const detail = Promise.withResolvers();
+        globalThis.fetch = () => save.promise;
+        view.editForm.notes = saved.notes;
+        const saving = view.saveManga();
+        view.editForm.notes = original.notes;
+        globalThis.fetch = () => detail.promise;
+        const refresh = view.refreshMangaDetail(original.gid);
+        globalThis.fetch = async () => Response.json(saved);
+        if (!saveFirst) {
+            detail.resolve(Response.json(saved));
+            await refresh;
+        }
+        save.resolve(Response.json(saved));
+        await saving;
+        if (saveFirst) {
+            detail.resolve(Response.json(saved));
+            await refresh;
+        }
+        assert.equal(view.selectedManga.notes, saved.notes);
+        assert.equal(view.editForm.notes, original.notes);
+    });
+
     test(`保存期间任务刷新，${saveFirst ? '保存' : '刷新'}响应先到仍保留最新标签、状态和后续草稿`, async (t) => {
         const { view, streams } = setup(t);
         await view.triggerFetchTags();
