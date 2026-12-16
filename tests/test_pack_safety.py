@@ -636,3 +636,21 @@ def test_swapped_real_directory_cannot_redirect_temporary_writes(
     assert not list(other.iterdir())
     assert not list(library.rglob("*.tmp"))
     assert result.success == restore
+
+
+def test_rollback_checks_ownership_inside_the_open_directory(db_session, book, library, monkeypatch):
+    dest = library / "Artist/Book.cbz"
+    moved = library / "Moved"
+
+    def reject():
+        foreign = library / "foreign.cbz"
+        foreign.write_bytes(b"another owner")
+        foreign.replace(dest)
+        dest.parent.rename(moved)
+        raise RuntimeError("synthetic database failure")
+
+    monkeypatch.setattr(db_session, "commit", reject)
+    result = pack_manga(db_session, book.gid, library)
+    assert not result.success
+    assert (moved / dest.name).read_bytes() == b"another owner"
+    assert not list(moved.glob("*.tmp"))
