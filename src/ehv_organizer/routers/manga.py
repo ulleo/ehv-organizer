@@ -458,7 +458,9 @@ def create_manga_router() -> APIRouter:
             if not changed and update.tags is not None:
                 after_keys = {(t.namespace, t.name) for t in update.tags}
                 changed = after_keys != before_tag_keys
-            if changed and manga.status == 'packed':
+            # A pack may have committed while this request waited to write.
+            # Let mark_stale check the current status in SQLite.
+            if changed:
                 mark_stale(session, gid)
 
             session.commit()

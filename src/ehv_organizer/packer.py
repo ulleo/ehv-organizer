@@ -882,12 +882,10 @@ def mark_stale(session: Session, *gids: str) -> int:
     """
     if not gids:
         return 0
-    count = 0
-    for manga in (
+    # The session may have loaded 'organized' before a concurrent pack
+    # committed. Check the latest status in the write itself.
+    return (
         session.query(Manga)
         .filter(Manga.gid.in_(gids), Manga.status == "packed")
-        .all()
-    ):
-        manga.status = "organized"
-        count += 1
-    return count
+        .update({Manga.status: "organized"}, synchronize_session="fetch")
+    )

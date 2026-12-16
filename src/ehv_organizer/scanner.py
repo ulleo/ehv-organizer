@@ -441,8 +441,7 @@ def fetch_tags_from_exhentai(
         # Regular numbered chapters may use neither, so compare actual output.
         title_affects_pack = False
         if exhentai_result.title:
-            if (manga.status == 'packed' and not manga.final_title
-                    and manga.title != exhentai_result.title):
+            if not manga.final_title and manga.title != exhentai_result.title:
                 old_paths = _path_candidates(db_session, manga)
                 old_xml = build_comicinfo(db_session, manga)
                 manga.title = exhentai_result.title
@@ -504,7 +503,7 @@ def fetch_tags_from_exhentai(
         # Commit after each manga
         try:
             # Origin refreshes alone never reach ComicInfo.xml.
-            if manga.status == 'packed' and (tags_changed or title_affects_pack):
+            if tags_changed or title_affects_pack:
                 mark_stale(db_session, gid)
             db_session.commit()
             fetched += 1

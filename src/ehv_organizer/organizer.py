@@ -259,7 +259,7 @@ def organize_manga(db_session: Session, gid: str) -> OrganizeResult:
         path_changed = manga.target_folder != old_folder or manga.final_title != old_title
         if manga.status != 'packed':
             manga.status = 'organized'
-        elif path_changed:
+        if path_changed:
             mark_stale(db_session, manga.gid)
         db_session.commit()
 
