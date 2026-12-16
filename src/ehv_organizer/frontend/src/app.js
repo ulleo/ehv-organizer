@@ -10,7 +10,9 @@ const API = {
             const body = await res.clone().json();
             if (typeof body?.detail === 'string') detail = body.detail;
         } catch { /* non-JSON body — status code is all we have */ }
-        return new Error(`${method} ${url} failed: ${detail}`);
+        const error = new Error(`${method} ${url} failed: ${detail}`);
+        error.status = res.status;
+        return error;
     },
     async get(url) {
         const res = await fetch(url);
@@ -73,8 +75,8 @@ const API = {
     async scan() {
         return this.post('/api/scan');
     },
-    async getScanProgress() {
-        return this.get('/api/scan/progress');
+    async getScanProgress(taskId) {
+        return this.get('/api/scan/progress' + taskQuery(taskId));
     },
     async fetchTags(gids = null) {
         return this.post('/api/tags/fetch', gids);
@@ -154,6 +156,45 @@ const API = {
         return this.post('/api/ai/chat', { gid, message });
     },
 };
+
+function taskQuery(taskId) {
+    return taskId ? '?task_id=' + encodeURIComponent(taskId) : '';
+}
+
+// Keep only the task whose result this tab has yet to show.
+const pendingTaskKey = 'ehv.pendingTaskId';
+
+function getPendingTaskId() {
+    try { return sessionStorage.getItem(pendingTaskKey); }
+    catch { return null; }
+}
+
+function setPendingTaskId(taskId) {
+    try {
+        if (taskId) sessionStorage.setItem(pendingTaskKey, taskId);
+        else sessionStorage.removeItem(pendingTaskKey);
+    } catch { /* Live progress still works when tab storage is disabled. */ }
+}
+
+function mangaEditForm(manga = {}) {
+    return {
+        title: manga.title || '',
+        title_japanese: manga.title_japanese || '',
+        final_title: manga.final_title || '',
+        sub_title: manga.sub_title || '',
+        category: manga.category || '',
+        language: manga.language || '',
+        status: manga.status || 'pending',
+        notes: manga.notes || '',
+        is_special: !!manga.is_special,
+        tags: (manga.tags || []).map(t => ({
+            namespace: t.namespace,
+            name: t.name,
+            display_name: t.display_name,
+            origin: t.origin,
+        })),
+    };
+}
 
 /**
  * Alpine.js application for EHV Organizer.
@@ -254,18 +295,7 @@ export function app() {
         isResizing: false,
 
         // ── Editor ─────────────────────────────────────────────
-        editForm: {
-            title: '',
-            title_japanese: '',
-            final_title: '',
-            sub_title: '',
-            category: '',
-            language: '',
-            status: 'pending',
-            notes: '',
-            is_special: false,
-            tags: [],
-        },
+        editForm: mangaEditForm(),
         newTag: {
             namespace: '',
             name: '',
@@ -446,8 +476,7 @@ export function app() {
             // Update stats
             this.updateStats();
 
-            // Re-attach to a task started before this page load (another
-            // tab or before a refresh) — flags and SSE are in-memory only
+            // Restore this tab's pending result or attach to a running task.
             await this.resumeRunningTask();
 
             // Clock
@@ -645,28 +674,41 @@ export function app() {
 
         // ── Background tasks ────────────────────────────────────
         async resumeRunningTask() {
+            if (this.taskRunning) return;
+            const previous = this.taskProgress;
+            const taskId = getPendingTaskId();
             let progress;
             try {
-                progress = await API.getScanProgress();
-            } catch {
-                // The initial snapshot is optional when the server is offline.
+                progress = await API.getScanProgress(taskId);
+            } catch (e) {
+                if (!taskId || this.taskProgress !== previous) return;
+                if (e.status === 404) setPendingTaskId(null);
+                this.showToast('恢复任务进度失败：' + e.message, 'error');
                 return;
             }
-            if (this.taskRunning || progress.status !== 'running') return;
-            this.taskProgress = progress;
-            this.startTaskProgressPolling();
+            if (this.taskProgress !== previous) return;
+            if (taskId && progress.task_id !== taskId) {
+                this.showToast('任务编号不匹配，请刷新页面确认任务结果', 'error');
+                return;
+            }
+            if (progress.status === 'running') {
+                this.taskProgress = progress;
+                this.subscribeToTaskProgress();
+            } else if (taskId && ['completed', 'failed'].includes(progress.status)) {
+                return this.finishTask(progress);
+            }
         },
 
-        async startTask(phase, message, start, total = 0) {
+        async startTask(phase, message, start, total = 0, detailGid) {
             if (this.taskRunning) {
                 this.showToast('已有任务正在运行，请稍后再试', 'info');
                 return;
             }
-            const detailGid = this.selectedManga?.gid;
             this.taskProgress = { status: 'running', current: 0, total, phase, message };
             try {
                 const response = await start();
                 if (response.status !== 'started') throw new Error(response.message || '任务未启动');
+                this.taskProgress.task_id = response.task_id;
             } catch (e) {
                 this.taskProgress = { status: 'failed', phase, message: e.message };
                 this.showToast('启动任务失败：' + e.message, 'error');
@@ -674,7 +716,7 @@ export function app() {
             }
             // The first SSE frame is the latest snapshot, even when the
             // worker has already finished by the time the POST returns.
-            this.startTaskProgressPolling(detailGid);
+            this.subscribeToTaskProgress(detailGid);
         },
 
         triggerScan() {
@@ -685,14 +727,16 @@ export function app() {
             return this.startTask('fetching_tags', '正在准备拉取标签...', () => API.fetchTags());
         },
 
-        startTaskProgressPolling(detailGid) {
+        subscribeToTaskProgress(detailGid) {
+            const taskId = this.taskProgress.task_id;
+            setPendingTaskId(taskId);
             const lostConnection = () => {
-                this.stopTaskProgressPolling();
+                this.unsubscribeFromTaskProgress();
                 this.taskProgress = { status: 'failed', message: '进度连接已关闭，请刷新页面确认任务结果' };
                 this.showToast(this.taskProgress.message, 'error');
             };
             try {
-                this.eventSource = new EventSource('/api/progress/stream');
+                this.eventSource = new EventSource('/api/progress/stream' + taskQuery(taskId));
             } catch {
                 lostConnection();
                 return;
@@ -706,16 +750,13 @@ export function app() {
                 } catch {
                     return;
                 }
-                this.taskProgress = progress;
-                if (this.taskRunning) return;
-
-                this.stopTaskProgressPolling();
-                this.showTaskResult();
-                this.loadMangaList(this.listPage);
-                this.loadTreeData();
-                this.updateStats();
-                if (this.selectedManga && (!detailGid || detailGid === this.selectedManga.gid)) {
-                    this.selectManga(this.selectedManga.gid);
+                if (!progress || (taskId && progress.task_id !== taskId)) return;
+                if (progress.status === 'running') {
+                    this.taskProgress = progress;
+                } else if (['completed', 'failed'].includes(progress.status)) {
+                    return this.finishTask(progress, detailGid);
+                } else if (progress.status === 'idle') {
+                    lostConnection();
                 }
             };
             source.onerror = () => {
@@ -724,12 +765,28 @@ export function app() {
             };
         },
 
-        stopTaskProgressPolling() {
+        unsubscribeFromTaskProgress() {
             const source = this.eventSource;
             if (!source) return;
             source.onmessage = source.onerror = null;
             source.close();
             this.eventSource = null;
+        },
+
+        async finishTask(progress, detailGid) {
+            this.unsubscribeFromTaskProgress();
+            this.taskProgress = progress;
+            this.showTaskResult();
+            setPendingTaskId(null);
+
+            const resultToast = this.toast;
+            try {
+                await this.refreshMangaViews(detailGid);
+            } catch (e) {
+                if (this.toast === resultToast) {
+                    this.showToast(resultToast.message + '；详情刷新失败：' + e.message, 'error');
+                }
+            }
         },
 
         showTaskResult() {
@@ -1148,26 +1205,34 @@ export function app() {
         },
 
         // ── Manga Selection ────────────────────────────────────
+        refreshMangaViews(gid = this.selectedManga?.gid) {
+            return Promise.all([
+                this.loadMangaList(this.listPage), this.loadTreeData(), this.updateStats(),
+                this.refreshMangaDetail(gid),
+            ]);
+        },
+
+        async refreshMangaDetail(gid) {
+            if (!gid || this.selectedManga?.gid !== gid) return;
+            const updated = await API.getManga(gid);
+            if (this.selectedManga?.gid !== gid) return;
+
+            // Compare at response time so edits made during the request survive.
+            const previous = mangaEditForm(this.selectedManga);
+            const next = mangaEditForm(updated);
+            for (const [key, value] of Object.entries(previous)) {
+                const unchanged = key === 'tags'
+                    ? JSON.stringify(this.editForm.tags) === JSON.stringify(value)
+                    : this.editForm[key] === value;
+                if (unchanged) this.editForm[key] = next[key];
+            }
+            this.selectedManga = updated;
+        },
+
         async selectManga(gid) {
             try {
                 this.selectedManga = await API.getManga(gid);
-                this.editForm = {
-                    title: this.selectedManga.title || '',
-                    title_japanese: this.selectedManga.title_japanese || '',
-                    final_title: this.selectedManga.final_title || '',
-                    sub_title: this.selectedManga.sub_title || '',
-                    category: this.selectedManga.category || '',
-                    language: this.selectedManga.language || '',
-                    status: this.selectedManga.status || 'pending',
-                    notes: this.selectedManga.notes || '',
-                    is_special: !!this.selectedManga.is_special,
-                    tags: (this.selectedManga.tags || []).map(t => ({
-                        namespace: t.namespace,
-                        name: t.name,
-                        display_name: t.display_name,
-                        origin: t.origin,
-                    })),
-                };
+                this.editForm = mangaEditForm(this.selectedManga);
                 this.newTag = { namespace: '', name: '' };
                 this.newSpecialTag = { artist: '', group: '', cosplayer: '', language: '' };
                 this.closeTagSuggest();
@@ -1428,7 +1493,7 @@ export function app() {
         fetchMangaTags() {
             if (!this.selectedManga) return;
             const gid = this.selectedManga.gid;
-            return this.startTask('fetching_tags', '正在拉取标签...', () => API.fetchTags([gid]), 1);
+            return this.startTask('fetching_tags', '正在拉取标签...', () => API.fetchTags([gid]), 1, gid);
         },
 
         async organizeManga() {
@@ -1489,16 +1554,6 @@ export function app() {
             return '';
         },
 
-        // Chapter edits and packing update persisted state independently of the draft.
-        async refreshMangaStatus(gid) {
-            const updated = await API.getManga(gid);
-            if (this.selectedManga?.gid !== gid) return;
-            if (this.editForm.status === this.selectedManga.status) {
-                this.editForm.status = updated.status;
-            }
-            this.selectedManga = updated;
-        },
-
         async packManga() {
             if (!this.selectedManga || this.packingSingle) return;
             const gid = this.selectedManga.gid;
@@ -1516,8 +1571,7 @@ export function app() {
 
             // Even a failed repair can move a broken archive out of packed.
             try {
-                await Promise.all([this.refreshMangaStatus(gid), this.loadMangaList(this.listPage),
-                    this.loadTreeData(), this.updateStats()]);
+                await this.refreshMangaViews(gid);
             } catch (e) {
                 message += '；详情刷新失败: ' + e.message;
                 if (type === 'success') type = 'info';
@@ -1619,23 +1673,7 @@ export function app() {
                 }
 
                 this.selectedManga = await API.updateManga(this.selectedManga.gid, updateData);
-                this.editForm = {
-                    title: this.selectedManga.title || '',
-                    title_japanese: this.selectedManga.title_japanese || '',
-                    final_title: this.selectedManga.final_title || '',
-                    sub_title: this.selectedManga.sub_title || '',
-                    category: this.selectedManga.category || '',
-                    language: this.selectedManga.language || '',
-                    status: this.selectedManga.status || 'pending',
-                    notes: this.selectedManga.notes || '',
-                    is_special: !!this.selectedManga.is_special,
-                    tags: (this.selectedManga.tags || []).map(t => ({
-                        namespace: t.namespace,
-                        name: t.name,
-                        display_name: t.display_name,
-                        origin: t.origin,
-                    })),
-                };
+                this.editForm = mangaEditForm(this.selectedManga);
                 this.showToast('保存成功', 'success');
 
                 // Refresh list and tree
@@ -1957,7 +1995,7 @@ export function app() {
                     gid,
                     chapter: chapterValue,
                 }]);
-                await Promise.all([this.refreshMangaStatus(gid), this.loadTreeData(), this.updateStats()]);
+                await this.refreshMangaViews(gid);
                 this.showToast('章节编号已更新', 'success');
                 // Reload series detail if viewing
                 if (this.selectedSeries) {
@@ -2030,7 +2068,7 @@ export function app() {
 
                 this.showToast(`已创建 ${created} 个系列，关联 ${linked} 本漫画`, 'success');
                 this.showSeriesDetectionDialog = false;
-                await Promise.all([this.loadTreeData(), this.updateStats()]);
+                await this.refreshMangaViews();
             } catch (e) {
                 this.showToast('应用系列失败: ' + e.message, 'error');
             } finally {

@@ -106,10 +106,8 @@ def scan_directory(config: Config, db_session: Session, progress_manager=None) -
     updated = 0
     not_in_db_count = 0
 
-    # Check if download directory exists
-    if not download_dir.exists():
-        errors.append(f"Download directory not found: {download_dir}")
-        return ScanResult(total=0, new=0, updated=0, errors=errors)
+    if not download_dir.is_dir():
+        raise FileNotFoundError(f"下载目录不存在或不是目录：{download_dir}")
 
     # Load EhViewer source. The configured value is authoritative; an
     # unavailable source (unset or file gone) degrades the scan instead
@@ -123,13 +121,9 @@ def scan_directory(config: Config, db_session: Session, progress_manager=None) -
         tags_by_gid = {}
         token_by_gid = {}
     else:
-        try:
-            manga_by_gid = {m["gid"]: m for m in ehviewer_data.manga_list}
-            tags_by_gid = ehviewer_data.tags_by_gid
-            token_by_gid = ehviewer_data.token_by_gid
-        except Exception as e:
-            errors.append(f"Failed to read manga from database: {e}")
-            return ScanResult(total=0, new=0, updated=0, errors=errors)
+        manga_by_gid = {m["gid"]: m for m in ehviewer_data.manga_list}
+        tags_by_gid = ehviewer_data.tags_by_gid
+        token_by_gid = ehviewer_data.token_by_gid
 
     # Count manga folders first for progress tracking
     manga_folders = [f for f in download_dir.iterdir() if f.is_dir()]
@@ -323,8 +317,7 @@ def scan_directory(config: Config, db_session: Session, progress_manager=None) -
         db_session.commit()
     except Exception as e:
         db_session.rollback()
-        errors.append(f"Failed to commit to database: {e}")
-        return ScanResult(total=total, new=new, updated=updated, errors=errors)
+        raise RuntimeError(f"扫描结果提交失败，已回滚：{e}") from e
 
     if progress_manager:
         progress_manager.update(errors=errors)

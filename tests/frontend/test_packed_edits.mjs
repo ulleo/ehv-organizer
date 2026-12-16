@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { app } from '../../src/ehv_organizer/frontend/src/app.js';
 
-test('改章刷新入库状态和目录，保留未保存的备注，表单只提交用户改过的状态', async (t) => {
+test('改章刷新详情、当前列表页、目录和统计，保留未保存的备注，表单只提交用户改过的状态', async (t) => {
     const view = app();
     view.showToast = () => {};
     let manga = {
@@ -24,13 +24,18 @@ test('改章刷新入库状态和目录，保留未保存的备注，表单只�
             manga = { ...manga, ...update };
             body = manga;
         } else if (url.startsWith('/api/manga/')) body = manga;
-        else if (url.startsWith('/api/manga?')) body = { items: [manga], total: 1, page: 1 };
+        else if (url.startsWith('/api/manga?')) {
+            const page = Number(new URL(url, 'http://localhost').searchParams.get('page'));
+            body = { items: [manga], total: 42, page };
+        }
         else if (url === '/api/tree') body = { root: { id: 'root', children: [manga] } };
         else if (url === '/api/stats') body = { [manga.status]: 1 };
         else throw new Error(`Unexpected request: ${url}`);
         return Response.json(body);
     });
 
+    await view.loadMangaList(2);
+    assert.equal(view.listManga[0].status, 'packed');
     await view.selectManga(manga.gid);
     view.editForm.notes = '草稿';
     await view.updateMangaChapter(7, '2');
@@ -40,6 +45,8 @@ test('改章刷新入库状态和目录，保留未保存的备注，表单只�
     assert.equal(view.editForm.notes, '草稿');
     assert.equal(view.treeData.children[0].status, 'organized');
     assert.equal(view.stats.organized, 1);
+    assert.equal(view.listPage, 2);
+    assert.equal(view.listManga[0].status, 'organized');
     await view.saveManga();
     assert.equal(saves[0].notes, '草稿');
     assert.ok(!('status' in saves[0]));

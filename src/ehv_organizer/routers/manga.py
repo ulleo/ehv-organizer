@@ -21,7 +21,7 @@ from ..schemas import (
 from ..tag_sync import get_or_create_tag_definition
 from ..organizer import OrganizeResult, organize_manga, batch_organize_manga, BatchOrganizeResult
 from ..packer import mark_stale, pack_manga as _pack_one, pack_batch
-from ..scan_task import scan_task_manager, TaskStatus
+from ..scan_task import scan_task_manager, start_task_response
 from .dependencies import get_db_session
 
 # Valid sort fields for manga list (whitelist to prevent injection of relationship attributes)
@@ -264,10 +264,7 @@ def create_manga_router() -> APIRouter:
             finally:
                 session.close()
 
-        # Start in background
-        if not scan_task_manager.start(_run_organize, phase="organizing"):
-            return {"status": "error", "message": "Another task is in progress"}
-        return {"status": "started", "message": "Batch organize started"}
+        return start_task_response(_run_organize, phase="organizing", message="Batch organize started")
 
     @router.post("/{gid}/pack")
     async def pack_single_manga(gid: str, request: Request):
@@ -331,10 +328,7 @@ def create_manga_router() -> APIRouter:
             finally:
                 session.close()
 
-        # Start in background
-        if not scan_task_manager.start(_run_pack, phase="packing"):
-            return {"status": "error", "message": "Another task is in progress"}
-        return {"status": "started", "message": "Batch pack started"}
+        return start_task_response(_run_pack, phase="packing", message="Batch pack started")
 
     @router.post("/{gid}/organize", response_model=OrganizeResult)
     async def organize_single_manga(gid: str, session: Annotated[Session, Depends(get_db_session)]):
