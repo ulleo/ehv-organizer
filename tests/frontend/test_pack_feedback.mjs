@@ -454,3 +454,52 @@ test('换书途中旧书刷新不能取消换书，切换目录后迟到的选�
     await back;
     assert.equal(view.selectedManga, null);
 });
+
+for (const saveFirst of [true, false]) {
+    test(`保存期间任务刷新，${saveFirst ? '保存' : '刷新'}响应先到仍保留最新标签、状态和后续草稿`, async (t) => {
+        const { view, streams } = setup(t);
+        await view.triggerFetchTags();
+        const original = { gid: 'ehv:42', notes: '原备注', status: 'packed',
+            tags: saveFirst ? [] : [{ namespace: 'artist', name: '旧作者' }] };
+        globalThis.fetch = async () => Response.json(original);
+        await view.selectManga(original.gid);
+        const saved = { ...original, notes: '已保存', tags: [] };
+        const latest = { ...saved, status: 'organized', tags: [{ namespace: 'artist', name: 'A' }] };
+        const save = Promise.withResolvers();
+        const detail = Promise.withResolvers();
+        const saves = [];
+        let reads = 0;
+        globalThis.fetch = (url, options = {}) => {
+            if (options.method === 'PUT') {
+                saves.push(JSON.parse(options.body));
+                return saves.length === 1 ? save.promise : Response.json(latest);
+            }
+            return ++reads === 1 ? detail.promise : Response.json(latest);
+        };
+        view.editForm.notes = saved.notes;
+        view.editForm.tags = [];
+        const saving = view.saveManga();
+        const refresh = streams[0].emit({
+            status: 'completed', phase: 'fetching_tags', result: { fetched: 1, skipped: 0 },
+        });
+        view.editForm.notes = '下一次保存的草稿';
+        if (saveFirst) {
+            save.resolve(Response.json(saved));
+            await saving;
+            detail.resolve(Response.json(latest));
+            await refresh;
+        } else {
+            detail.resolve(Response.json(latest));
+            await refresh;
+            save.resolve(Response.json(saved));
+            await saving;
+        }
+        assert.equal(view.selectedManga.status, 'organized');
+        assert.equal(view.editForm.status, 'organized');
+        assert.equal(view.editForm.notes, '下一次保存的草稿');
+        assert.equal(view.editForm.tags[0].name, 'A');
+        view.editForm.title = '改题';
+        await view.saveManga();
+        assert.deepEqual(saves[1].tags, latest.tags);
+    });
+}

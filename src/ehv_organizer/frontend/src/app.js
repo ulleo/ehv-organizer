@@ -1224,22 +1224,25 @@ export function app() {
             ]);
         },
 
-        async refreshMangaDetail(gid) {
+        async refreshMangaDetail(gid, submitted) {
             if (!gid || this.selectedManga?.gid !== gid) return;
             // Don't let a refresh of the old book cancel a pending navigation.
             if (selectingGid && selectingGid !== gid) return;
             const revision = invalidateDetailRequests();
             const updated = await API.getManga(gid);
             if (revision !== detailRevision || this.selectedManga?.gid !== gid) return;
+            this.mergeMangaDetail(updated, mangaEditForm(this.selectedManga), submitted);
+        },
 
-            // Compare at response time so edits made during the request survive.
-            const previous = mangaEditForm(this.selectedManga);
+        mergeMangaDetail(updated, previous, submitted) {
+            // The form may still contain the submitted values or already reflect
+            // another refresh. Keep fields edited since then.
             const next = mangaEditForm(updated);
             for (const [key, value] of Object.entries(previous)) {
-                const unchanged = key === 'tags'
-                    ? JSON.stringify(this.editForm.tags) === JSON.stringify(value)
-                    : this.editForm[key] === value;
-                if (unchanged) this.editForm[key] = next[key];
+                const matches = baseline => key === 'tags'
+                    ? JSON.stringify(this.editForm.tags) === JSON.stringify(baseline)
+                    : this.editForm[key] === baseline;
+                if (matches(value) || (submitted && matches(submitted[key]))) this.editForm[key] = next[key];
             }
             this.selectedManga = updated;
         },
@@ -1694,13 +1697,23 @@ export function app() {
                 }
 
                 const gid = this.selectedManga.gid;
+                const revision = detailRevision;
+                const submitted = mangaEditForm(this.editForm);
                 const saved = await API.updateManga(gid, updateData);
-                if (this.selectedManga?.gid === gid) {
-                    if (!selectingGid || selectingGid === gid) invalidateDetailRequests();
-                    this.selectedManga = saved;
-                    this.editForm = mangaEditForm(saved);
-                }
                 this.showToast('保存成功', 'success');
+                if (this.selectedManga?.gid === gid) {
+                    if (revision === detailRevision) {
+                        if (!selectingGid || selectingGid === gid) invalidateDetailRequests();
+                        this.mergeMangaDetail(saved, submitted);
+                    } else {
+                        // A concurrent refresh may reflect changes committed after the PUT.
+                        try {
+                            await this.refreshMangaDetail(gid, submitted);
+                        } catch (e) {
+                            this.showToast('保存成功，详情刷新失败：' + e.message, 'error');
+                        }
+                    }
+                }
 
                 // Refresh list and tree
                 await this.loadMangaList(this.listPage);
