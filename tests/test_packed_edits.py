@@ -2,8 +2,11 @@
 
 import json
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 import pytest
+from sqlalchemy import event
 
 from ehviewer_db_factory import create_ehviewer_db, create_manga_folder
 from ehv_organizer.exhentai import ExhentaiResult
@@ -33,6 +36,53 @@ async def test_editor_cannot_grant_packed(client, book):
 
     assert (await client.put(url, json={"status": "invalid"})).status_code == 422
     assert (await client.get(url)).json()["status"] == "organized"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("action", ["notes", "organize"])
+async def test_edit_during_pack_commit_invalidates_archive(
+    client, app, config, db_engine, book, action,
+):
+    gid = book.gid
+    url = f"/api/manga/{gid}"
+    publishing, writing = Event(), Event()
+
+    def pack():
+        with app.state.SessionLocal() as session:
+            @event.listens_for(session, "after_flush")
+            def hold_commit(*_):
+                # SQLite still exposes the previous organized row to readers.
+                publishing.set()
+                assert writing.wait(timeout=5)
+
+            return pack_manga(session, gid, config.kavita_library_path)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(pack)
+        assert publishing.wait(timeout=5)
+
+        @event.listens_for(db_engine, "before_cursor_execute")
+        def allow_commit(conn, cursor, statement, parameters, context, executemany):
+            if context.isupdate or statement == "BEGIN IMMEDIATE":
+                writing.set()
+
+        if action == "notes":
+            response = await client.put(url, json={"notes": "new"})
+        else:
+            response = await client.post(f"{url}/organize")
+        result = future.result(timeout=5)
+
+    assert result.success, result.error
+    assert response.status_code == 200
+    saved = (await client.get(url)).json()
+    if action == "notes":
+        assert saved["notes"] == "new"
+        with zipfile.ZipFile(config.kavita_library_path / result.path) as archive:
+            assert b"<Notes>" not in archive.read("ComicInfo.xml")
+    else:
+        assert saved["target_folder"] == "_unknown"
+    assert saved["packed_path"] == result.path
+    assert saved["status"] == "organized"
 
 
 @pytest.mark.anyio

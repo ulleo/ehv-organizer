@@ -1,6 +1,7 @@
 """Series detection and confirmation stay inside the selected artist directory."""
 
 import pytest
+from sqlalchemy import event
 
 from ehv_organizer.models import Manga, Series, manga_series
 
@@ -214,7 +215,8 @@ async def test_move_creates_ambiguous_matches_requiring_fresh_choice_or_new_name
     assert group['existing_series_id'] is None
     assert group['existing_series_name'] is None
     assert sorted(item['id'] for item in group['existing_series_candidates']) == ids
-    join.update(detected_name=group['series_name'], candidate_ids=ids)
+    join = confirmation(group)
+    join.update(name='Shared Story', existing_series_id=ids[1])
     chosen = await client.post('/api/series/apply', json={'series': [new, join]})
     assert chosen.json() == {'created': 1, 'linked': 2}
     for series_id, expected in zip(ids, [{'ehv:1'}, {'ehv:2', 'ehv:3'}]):
@@ -236,12 +238,14 @@ async def test_prefix_candidates_are_rechecked_even_when_chosen_id_is_still_vali
     group = detection.json()['series_groups'][0]
     assert group['existing_series_id'] is None
     assert {s['id'] for s in group['existing_series_candidates']} == set(ids)
-    join = {'name': 'Shared Story Vol.1', 'existing_series_id': ids[0], 'target_folder': 'A',
-            'detected_name': group['series_name'], 'candidate_ids': ids,
-            'mangas': [{'gid': 'ehv:3'}, {'gid': 'ehv:4'}]}
+    join = confirmation(group)
+    join.update(name='Shared Story Vol.1', existing_series_id=ids[0])
     await client.post('/api/manga/ehv:2/move', json={'target_folder': 'B'})
     assert (await client.post('/api/series/apply', json={'series': [join]})).status_code == 409
     join['candidate_ids'] = [ids[0]]
+    assert (await client.post('/api/series/apply', json={'series': [join]})).status_code == 409
+    fresh = await client.post('/api/series/detect', json={'gids': ['ehv:3', 'ehv:4']})
+    join = confirmation(fresh.json()['series_groups'][0])
     assert (await client.post('/api/series/apply', json={'series': [join]})).json() == {
         'created': 0, 'linked': 2,
     }
@@ -261,7 +265,6 @@ async def test_legacy_confirmation_rechecks_titles_and_candidates(client, db_ses
     if change == 'rename':
         await client.put(f'/api/series/{series_id}', json={'name': 'Shared Story Vol.2'})
     elif change == 'chapter':
-        item.update(detected_name='Shared Story', candidate_ids=[series_id])
         db_session.get(Manga, 'ehv:1').final_title = 'Shared Story Ch.21'
         db_session.commit()
     else:
@@ -287,6 +290,29 @@ def confirmation(group, *, name=None):
         'preview_token': group['preview_token'],
         'mangas': [{'gid': m['gid'], 'chapter': m['part']} for m in group['mangas']],
     }
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('omit', [None, 'detected_name', 'candidate_ids'])
+async def test_tokenless_detection_cannot_join_recreated_series(client, db_session, omit):
+    seed_manga(db_session, 'ehv:1', 'A', 1)
+    seed_manga(db_session, 'ehv:2', 'A', 2)
+    original = {'name': 'Shared Story', 'target_folder': 'A'}
+    series_id = (await client.post('/api/series', json=original)).json()['id']
+    detected = await client.post('/api/series/detect', json={'gids': ['ehv:2']})
+    item = confirmation(detected.json()['series_groups'][0])
+    del item['preview_token']
+    if omit:
+        del item[omit]
+    await client.delete(f'/api/series/{series_id}')
+    assert (await client.post('/api/series', json=original)).json()['id'] == series_id
+
+    first = {'name': 'First', 'mangas': [{'gid': 'ehv:1'}]}
+    response = await client.post('/api/series/apply', json={'series': [first, item]})
+    assert response.status_code == 409
+    assert '刷新页面并重新检测' in response.json()['detail']
+    assert (await client.get('/api/manga/ehv:1')).json()['series'] == []
+    assert (await client.get('/api/manga/ehv:2')).json()['series'] == []
 
 
 @pytest.mark.anyio
@@ -354,7 +380,10 @@ async def test_fresh_confirmation_can_join_or_create(client, db_session, candida
 
 
 @pytest.mark.anyio
-async def test_sort_only_change_stales_packed_manga_only_when_selected_series_changes(client, db_session):
+@pytest.mark.parametrize('concurrent_pack', [False, True])
+async def test_sort_only_change_stales_packed_manga_only_when_selected_series_changes(
+    client, db_session, db_engine, concurrent_pack,
+):
     seed_manga(db_session, 'ehv:1', 'Artist A', 1)
     manga = db_session.get(Manga, 'ehv:1')
     manga.status = 'packed'
@@ -368,6 +397,17 @@ async def test_sort_only_change_stales_packed_manga_only_when_selected_series_ch
     db_session.commit()
 
     for order, expected in [(2, 'packed'), (3, 'organized')]:
+        if concurrent_pack and order == 3:
+            manga.status = 'organized'
+            db_session.commit()
+
+            # Publish the old layout after the route reads the manga, before its first write.
+            @event.listens_for(db_engine, 'before_cursor_execute')
+            def publish(conn, cursor, statement, parameters, context, executemany):
+                if context.isupdate and context.compiled.statement.table is manga_series:
+                    manga.status = 'packed'
+                    db_session.commit()
+
         response = await client.put(f'/api/series/{first.id}/reorder', json={
             'manga_order': [{'gid': manga.gid, 'chapter': '1', 'sort_order': order}],
         })

@@ -169,7 +169,7 @@ class ApplySeriesItem(BaseModel):
 
     @property
     def has_preview(self) -> bool:
-        return self.preview_token is not None or self.detected_name is not None or self.candidate_ids is not None
+        return bool(self.model_fields_set & {'preview_token', 'detected_name', 'candidate_ids'})
 
     @field_validator('name')
     @classmethod
@@ -596,7 +596,7 @@ def create_series_router() -> APIRouter:
             before = {
                 manga: _series_info(session, manga)
                 for manga in session.query(Manga).filter(
-                    Manga.gid.in_(reordered), Manga.status == 'packed',
+                    Manga.gid.in_(reordered),
                     Manga.series.any(Series.id != series_id),
                 )
             }
@@ -731,6 +731,9 @@ def create_series_router() -> APIRouter:
         existing series in the same directory. All groups commit atomically.
         """
         try:
+            # Older previews lack creation identity and cannot detect SQLite ID reuse.
+            if any(item.has_preview and not item.preview_token for item in req.series):
+                raise HTTPException(status_code=409, detail="系列预览缺少校验信息，请刷新页面并重新检测")
             created = 0
             linked = 0
             linked_gids = []
