@@ -665,3 +665,51 @@ test('保存时重开同一本，刷新已保存内容并保留新表单草稿',
     assert.equal(view.editForm.status, saved.status);
     assert.equal(view.editForm.title, '标题草稿');
 });
+
+for (const saveFirst of [true, false]) {
+    for (const versioned of [true, false]) {
+        test(`补读失败，${saveFirst ? '保存' : '刷新'}先返回，保留${versioned ? '重打状态' : '后台新标签'}`, async (t) => {
+            const { view } = setup(t);
+            const tag = { namespace: 'artist', name: '新增' };
+            const original = { gid: 'ehv:42', status: 'packed', tags: [{ namespace: 'artist', name: '旧' }] };
+            const saved = { ...original, status: 'organized', tags: [] };
+            const latest = { ...saved, status: versioned ? 'packed' : 'organized', tags: [tag] };
+            if (versioned) {
+                original.updated_at = '2026-12-17T00:00:00.000101';
+                saved.updated_at = '2026-12-17T00:00:00.000102';
+                latest.updated_at = '2026-12-17T00:00:00.000103';
+            }
+            globalThis.fetch = async () => Response.json(original);
+            await view.selectManga(original.gid);
+            const save = Promise.withResolvers();
+            const detail = Promise.withResolvers();
+            globalThis.fetch = () => save.promise;
+            view.editForm.tags = [];
+            const saving = view.saveManga();
+            globalThis.fetch = () => detail.promise;
+            const refreshing = view.refreshMangaDetail(original.gid);
+            globalThis.fetch = async () => Response.json({}, { status: 503 });
+            if (!saveFirst) {
+                detail.resolve(Response.json(latest));
+                await refreshing;
+            }
+            save.resolve(Response.json(saved));
+            await saving;
+            if (saveFirst) {
+                detail.resolve(Response.json(latest));
+                await refreshing;
+            }
+            assert.equal(view.editForm.status, latest.status);
+            assert.equal(view.selectedManga.status, latest.status);
+            assert.equal(view.editForm.tags[0].name, tag.name);
+            let submitted;
+            globalThis.fetch = async (url, options) => {
+                submitted = JSON.parse(options.body);
+                return Response.json(latest);
+            };
+            view.editForm.title = '改题';
+            await view.saveManga();
+            assert.deepEqual(submitted.tags, [tag]);
+        });
+    }
+}
