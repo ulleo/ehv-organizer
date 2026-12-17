@@ -97,7 +97,7 @@ func (s *Service) savedPaths() (Paths, error) {
 	}
 	var saved profile
 	if err != nil || yaml.Unmarshal(data, &saved) != nil || !saved.Desktop || !filepath.IsAbs(saved.Paths.Database) {
-		return Paths{}, errors.New("无法读取桌面设置，请重新选择工作库。")
+		return Paths{}, errors.New("无法读取桌面设置，不能确认历史下载源。请保留当前文件并从备份恢复 desktop.yaml。")
 	}
 	s.savedSources = len(saved.Sources)
 	// Older profiles mixed download roots, galleries and exports.
@@ -119,11 +119,9 @@ func (s *Service) savedPaths() (Paths, error) {
 	s.rememberDownloads(saved.Paths.Download)
 	s.remember(saved.Sources...)
 	s.remember(saved.Paths.Download, saved.Paths.Export)
-	if saved.Paths.Database != s.path {
-		if err := s.rememberLibrary(saved.Paths.Database); err != nil {
-			return Paths{}, err
-		}
-	}
+	// Activation and scans persist all known sources here. The selected
+	// database is checked again in checkWorking. Reopening a different
+	// catalog must not require recovery of the previous SQLite file.
 	return saved.Paths, nil
 }
 
