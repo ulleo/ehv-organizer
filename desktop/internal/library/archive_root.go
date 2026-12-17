@@ -2,6 +2,7 @@ package library
 
 import (
 	"database/sql"
+	"errors"
 
 	"github.com/ulleo/ehv-organizer/desktop/internal/cbz"
 	"github.com/ulleo/ehv-organizer/desktop/internal/safepath"
@@ -28,9 +29,15 @@ func registerArchive(tx *sql.Tx, gid, root string) error {
 		_, err := tx.Exec("DELETE FROM config WHERE key=?", key)
 		return err
 	}
-	_, err := tx.Exec(`INSERT INTO config(key,value,updated_at) VALUES(?,?,?)
+	result, err := tx.Exec(`INSERT INTO config(key,value,updated_at) VALUES(?,?,?)
 	    ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, key, root, timestamp())
-	return err
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return errors.New("未能登记作品所属书库")
+	}
+	return nil
 }
 
 func rememberArchiveRoot(db interface {

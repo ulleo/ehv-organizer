@@ -1,24 +1,22 @@
 package library
 
 import (
-	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
 
-	"github.com/ulleo/ehv-organizer/desktop/internal/cbz"
 	"github.com/ulleo/ehv-organizer/desktop/internal/safepath"
 )
 
 // Restrict cleanup to the confirmed copy in the original library. A new
 // reservation or a redirected directory must leave the old bytes alone.
-func cleanupOld(db *sql.DB, p Paths, gid string, old archivePath) error {
+func cleanupOld(db *packSession, p Paths, gid string, old archivePath) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	lib, err := cbz.NewLibrary(tx, p.Kavita, p.Download, p.Export)
+	lib, err := db.checkPaths(tx, p)
 	if err != nil {
 		return err
 	}

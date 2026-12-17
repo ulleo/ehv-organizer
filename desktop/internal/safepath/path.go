@@ -21,7 +21,7 @@ func Physical(path string) (string, error) {
 	// components here instead of accidentally checking a different directory.
 	for _, part := range strings.Split(filepath.ToSlash(path), "/") {
 		if part == ".." {
-			return filepath.EvalSymlinks(path)
+			return ResolveExisting(path)
 		}
 	}
 	parent := path
@@ -35,7 +35,7 @@ func Physical(path string) (string, error) {
 		}
 		parent = filepath.Dir(parent)
 	}
-	resolved, err := filepath.EvalSymlinks(parent)
+	resolved, err := ResolveExisting(parent)
 	if err != nil {
 		return "", err
 	}

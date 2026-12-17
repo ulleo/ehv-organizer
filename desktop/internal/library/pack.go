@@ -1,6 +1,7 @@
 package library
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"errors"
@@ -44,6 +45,15 @@ type packStorage struct {
 }
 
 func (disk packStorage) PackOne(db *sql.DB, p Paths, gid string) (*PackResult, error) {
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	return disk.packOne(&packSession{Conn: conn}, p, gid)
+}
+
+func (disk packStorage) packOne(db *packSession, p Paths, gid string) (*PackResult, error) {
 	if p.Kavita == "" {
 		return nil, errors.New("请先在设置中选择目标书库。")
 	}
@@ -58,6 +68,7 @@ func (disk packStorage) PackOne(db *sql.DB, p Paths, gid string) (*PackResult, e
 	}
 	result, err := disk.packBook(db, p, gid)
 	if err != nil {
+		db.catalog = nil
 		if staleErr := recheckPack(db, p, gid); staleErr != nil {
 			return nil, fmt.Errorf("%w；更新待重打状态失败：%v", err, staleErr)
 		}
@@ -65,7 +76,7 @@ func (disk packStorage) PackOne(db *sql.DB, p Paths, gid string) (*PackResult, e
 	return result, err
 }
 
-func recheckPack(db *sql.DB, p Paths, gid string) error {
+func recheckPack(db *packSession, p Paths, gid string) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return err
@@ -75,7 +86,7 @@ func recheckPack(db *sql.DB, p Paths, gid string) error {
 	if err != nil || book.Status != "packed" {
 		return nil
 	}
-	lib, err := cbz.NewLibrary(tx, p.Kavita, p.Download, p.Export)
+	lib, err := db.checkPaths(tx, p)
 	if err != nil {
 		return err
 	}
@@ -88,7 +99,7 @@ func recheckPack(db *sql.DB, p Paths, gid string) error {
 	return tx.Commit()
 }
 
-func (disk packStorage) packBook(db *sql.DB, p Paths, gid string) (result *PackResult, err error) {
+func (disk packStorage) packBook(db *packSession, p Paths, gid string) (result *PackResult, err error) {
 	book, err := cbz.Load(db, gid)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errors.New("漫画不存在，请刷新整理库。")
@@ -96,7 +107,7 @@ func (disk packStorage) packBook(db *sql.DB, p Paths, gid string) (result *PackR
 	if err != nil {
 		return nil, err
 	}
-	lib, err := cbz.NewLibrary(db, p.Kavita, p.Download, p.Export)
+	lib, err := db.checkPaths(db, p)
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +186,7 @@ func (disk packStorage) packBook(db *sql.DB, p Paths, gid string) (result *PackR
 	if err != nil || !reflect.DeepEqual(book, current) {
 		return nil, fmt.Errorf("打包期间整理信息已变化，请重新打包")
 	}
-	lib, err = cbz.NewLibrary(tx, p.Kavita, p.Download, p.Export)
+	lib, err = db.checkPaths(tx, p)
 	if err != nil {
 		return nil, err
 	}
@@ -212,7 +223,8 @@ func (disk packStorage) packBook(db *sql.DB, p Paths, gid string) (result *PackR
 		tx.Rollback()
 		return nil, pub.recover(db, p, book, err, false)
 	}
-	lib, checkErr := cbz.NewLibrary(db, p.Kavita, p.Download, p.Export)
+	db.committed(book, rel, root != lib.Root())
+	lib, checkErr := db.checkPaths(db, p)
 	if checkErr != nil {
 		return nil, pub.recover(db, p, book, checkErr, true)
 	}

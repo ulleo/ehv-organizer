@@ -2,7 +2,6 @@ package library
 
 import (
 	"crypto/rand"
-	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -70,7 +69,7 @@ func (pub *publication) publish() error {
 
 // Never unlink a newcomer. If it took the old name, point the retry to
 // the verified backup, including when SQLite committed but the file was lost.
-func (pub *publication) recover(db *sql.DB, p Paths, book cbz.Book, cause error, committed bool) error {
+func (pub *publication) recover(db *packSession, p Paths, book cbz.Book, cause error, committed bool) error {
 	expected, recovery := book.PackedPath, pub.old
 	if committed {
 		expected = pub.target.rel
@@ -123,7 +122,7 @@ func (pub *publication) recover(db *sql.DB, p Paths, book cbz.Book, cause error,
 	return fmt.Errorf("%w；保留原包供重试：%s", cause, recovery.rel)
 }
 
-func recordRecovery(db *sql.DB, p Paths, gid, expected, root string, copy *archivePath, committed bool) error {
+func recordRecovery(db *packSession, p Paths, gid, expected, root string, copy *archivePath, committed bool) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return err
