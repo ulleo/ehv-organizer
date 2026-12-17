@@ -1,19 +1,23 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { listManga, openLibrary, type Page } from './library'
-import MangaList from './MangaList.vue'
+import { openLibrary, type Page } from './library'
+import LibraryBrowser from './LibraryBrowser.vue'
 
 const page = ref<Page>()
 const busy = ref(false)
 const error = ref('')
+const generation = ref(0)
 
-async function load(number?: number) {
+async function load() {
   if (busy.value) return
   busy.value = true
   error.value = ''
   try {
-    const result = await (number === undefined ? openLibrary() : listManga(number))
-    if (result) page.value = result
+    const result = await openLibrary()
+    if (result) {
+      page.value = result
+      generation.value++
+    }
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '无法读取整理库，请重新选择。'
   } finally {
@@ -38,7 +42,7 @@ async function load(number?: number) {
     </header>
 
     <p v-if="error" role="alert" class="bg-rose-50 px-7 py-3 text-center text-sm text-rose-800">{{ error }}</p>
-    <MangaList v-if="page" :key="page.page" :data="page" :busy="busy" @change-page="load" />
+    <LibraryBrowser v-if="page" :key="generation" :initial="page" />
 
     <section v-else class="m-auto flex flex-col items-center pb-12 text-center">
       <svg aria-hidden="true" width="208" height="128" viewBox="0 0 208 128">
