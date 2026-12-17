@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
-import { configure, currentPaths, preview, reveal, selectPath, type Paths, type Setup } from './settings'
+import { computed, onMounted, ref } from 'vue'
+import { configure, currentPaths, preview, reveal, selectPath, syncTags, type Paths, type Setup, type TagSyncResult } from './settings'
 import type { Page } from './library'
 
 const props = defineProps<{ writable: boolean }>()
-const emit = defineEmits<{ opened: [page: Page]; saved: []; cancel: [] }>()
+const emit = defineEmits<{ opened: [page: Page]; saved: []; synced: []; cancel: [] }>()
 const actions = { save: '保存设置', create: '新建工作库', import: '从旧库导入', open: '打开工作库' }
 const rows = [
   ['ehviewer_download', '下载源', 'directory'],
@@ -25,6 +25,12 @@ const network = ref({ cookie: '', proxy: '', clear: { cookie: false, proxy: fals
 const delay = ref<number | ''>('')
 const busy = ref(false)
 const error = ref('')
+const savedTranslations = ref('')
+const syncResult = ref<TagSyncResult>()
+const syncing = ref(false)
+const current = computed(() => props.writable && setup.value.mode === 'save')
+const canSync = computed(() => current.value && !!savedTranslations.value?.trim()
+  && setup.value.paths.translations === savedTranslations.value)
 
 async function run(action: () => Promise<void>) {
   if (busy.value) return
@@ -40,10 +46,30 @@ function change(mode: Setup['mode']) {
   network.value = { cookie: '', proxy: '', clear: { cookie: false, proxy: false } }
   delay.value = mode === 'create' ? 1.5 : ''
   error.value = ''
-  if (mode === 'save') run(async () => { setup.value.paths = await currentPaths() })
+  savedTranslations.value = ''
+  syncResult.value = undefined
+  if (mode === 'save') run(async () => {
+    setup.value.paths = await currentPaths()
+    savedTranslations.value = setup.value.paths.translations
+  })
 }
 
 onMounted(() => change(setup.value.mode))
+
+function syncTranslations() {
+  if (!canSync.value) return
+  run(async () => {
+    syncing.value = true
+    syncResult.value = undefined
+    try {
+      const result = await syncTags()
+      syncResult.value = result
+      if (result.imported || result.updated) emit('synced')
+    } finally {
+      syncing.value = false
+    }
+  })
+}
 
 function choose(field: keyof Paths | 'legacy_database' | 'legacy_config', kind: string) {
   run(async () => {
@@ -80,7 +106,7 @@ function submit() {
     <form class="max-h-full w-full max-w-2xl overflow-auto rounded-2xl bg-white shadow-xl" @submit.prevent="submit">
       <fieldset class="min-w-0 space-y-4 p-6" :disabled="busy">
         <h2 id="settings-heading" class="text-xl font-semibold">整理库设置</h2>
-        <div class="flex gap-1 rounded-xl bg-slate-100 p-1">
+        <div class="flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1">
           <template v-for="(title, mode) in actions" :key="mode">
             <button v-if="writable || mode !== 'save'" type="button" class="grow"
                     :aria-pressed="setup.mode === mode"
@@ -113,12 +139,30 @@ function submit() {
           <button v-if="setup.mode !== 'save'" type="button" class="secondary"
                   @click="choose('database', setup.mode === 'open' ? 'file' : 'new')">{{ setup.mode === 'open' ? '选择' : '选择目录' }}</button>
         </div>
-        <div v-for="[key, title, kind] of rows" :key="key" class="field">
+        <div v-for="[key, title, kind] of rows" :key="key" class="field max-sm:flex-wrap max-sm:justify-end">
           <span>{{ title }}</span>
-          <input v-model="setup.paths[key]" :aria-label="title" :placeholder="key === 'kavita_library' ? '未设置时无法入库' : '可选'">
-          <button type="button" class="secondary" @click="choose(key,kind)">选择</button>
-          <button v-if="kind === 'directory'" type="button" class="secondary" :disabled="!setup.paths[key]"
-                  @click="run(() => reveal(setup.paths[key]))">打开</button>
+          <input v-model="setup.paths[key]" class="max-sm:basis-[calc(100%_-_5.5rem)]" :aria-label="title"
+                 :placeholder="key === 'kavita_library' ? '未设置时无法入库' : '可选'">
+          <button type="button" class="secondary shrink-0" :aria-label="'选择' + title" @click="choose(key, kind)">选择</button>
+          <button v-if="kind === 'directory'" type="button" class="secondary shrink-0" :disabled="!setup.paths[key]"
+                  :aria-label="'打开' + title + '目录'" @click="run(() => reveal(setup.paths[key]))">打开{{ title }}</button>
+          <button v-if="key === 'translations' && current" type="button" class="secondary shrink-0"
+                  :disabled="!canSync || busy" @click="syncTranslations">{{ syncing ? '正在同步…' : '同步标签翻译' }}</button>
+        </div>
+        <div v-if="current" class="text-xs leading-5 text-slate-600">
+          <p v-if="!canSync">请先选择翻译文件并保存设置，再回到这里同步。</p>
+          <p v-else>同步会立即更新工作库。译名变化影响入库内容时，相关漫画需要重新打包。</p>
+          <div v-if="canSync && syncResult" :role="syncResult.errors.length ? 'alert' : 'status'" class="mt-1">
+            <p v-if="!syncResult.errors.length" class="text-teal-800">
+              翻译同步完成，共 {{ syncResult.total }} 条，新增 {{ syncResult.imported }} 条，更新 {{ syncResult.updated }} 条。
+            </p>
+            <template v-else>
+              <p class="text-rose-800">同步出现 {{ syncResult.errors.length }} 个错误。共 {{ syncResult.total }} 条，尝试新增 {{ syncResult.imported }} 条，尝试更新 {{ syncResult.updated }} 条。</p>
+              <ul class="max-h-24 overflow-auto text-rose-800 wrap-anywhere">
+                <li v-for="(message, i) in syncResult.errors" :key="i">{{ message }}</li>
+              </ul>
+            </template>
+          </div>
         </div>
         <details class="space-y-3 rounded-lg border border-slate-200 px-3 py-2 text-sm">
           <summary class="cursor-pointer font-medium">ExHentai 网络设置</summary>
@@ -138,9 +182,9 @@ function submit() {
         </details>
         <p class="text-sm text-slate-500">下载源和导出库只读。保存设置不会自动扫描或打包。</p>
         <p v-if="error" role="alert" class="break-words text-sm text-rose-700">{{ error }}</p>
-        <footer class="flex justify-end gap-3">
+        <footer class="sticky bottom-0 -mx-6 -mb-6 flex justify-end gap-3 border-t border-slate-100 bg-white px-6 py-3">
           <button type="button" class="secondary" @click="emit('cancel')">取消</button>
-          <button type="submit" class="primary">{{ busy ? '处理中…' : setup.mode === 'import' ? '备份并导入' : actions[setup.mode] }}</button>
+          <button type="submit" class="primary">{{ busy && !syncing ? '处理中…' : setup.mode === 'import' ? '备份并导入' : actions[setup.mode] }}</button>
         </footer>
       </fieldset>
     </form>

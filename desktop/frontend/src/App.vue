@@ -45,7 +45,7 @@ async function load(restore = false) {
 
 <template>
   <main :inert="settings || confirmPack" class="flex h-screen flex-col" :aria-busy="busy">
-    <header class="flex items-center gap-2 min-[960px]:gap-3 border-b border-slate-200 bg-white px-7 py-4">
+    <header class="flex items-center gap-2 min-[960px]:gap-3 border-b border-slate-200 bg-white px-7 py-4 [@media(max-height:640px)]:py-2">
       <svg class="size-8 shrink-0 rounded-lg bg-teal-700 p-1.5 text-white" viewBox="0 0 24 24"
            fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
         <path d="M4 4v16M9 4v16M14 5l6 14M3 15h7" />
@@ -110,5 +110,6 @@ async function load(restore = false) {
       </div>
     </div>
   </section>
-  <Settings v-if="settings" :writable="!!page?.writable" @opened="opened" @saved="settings = false; browser?.refresh()" @cancel="settings = false" />
+  <Settings v-if="settings" :writable="!!page?.writable" @opened="opened" @synced="browser?.refresh()"
+            @saved="settings = false; browser?.refresh()" @cancel="settings = false" />
 </template>
