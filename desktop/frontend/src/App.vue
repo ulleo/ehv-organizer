@@ -1,23 +1,32 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { openLibrary, type Page } from './library'
 import LibraryBrowser from './LibraryBrowser.vue'
+import Settings from './Settings.vue'
+import { resume } from './settings'
 
+const generation = ref(0)
+const settings = ref(false)
 const page = ref<Page>()
 const busy = ref(false)
 const error = ref('')
-const generation = ref(0)
 
-async function load() {
+function opened(result: Page) {
+  generation.value++
+  page.value = result
+  settings.value = false
+  error.value = ''
+}
+
+onMounted(() => load(true))
+
+async function load(restore = false) {
   if (busy.value) return
   busy.value = true
   error.value = ''
   try {
-    const result = await openLibrary()
-    if (result) {
-      page.value = result
-      generation.value++
-    }
+    const result = await (restore ? resume() : openLibrary())
+    if (result) opened(result)
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '无法读取整理库，请重新选择。'
   } finally {
@@ -27,7 +36,7 @@ async function load() {
 </script>
 
 <template>
-  <main class="flex h-screen flex-col" :aria-busy="busy">
+  <main :inert="settings" class="flex h-screen flex-col" :aria-busy="busy">
     <header class="flex items-center gap-3 border-b border-slate-200 bg-white px-7 py-4">
       <svg class="size-8 shrink-0 rounded-lg bg-teal-700 p-1.5 text-white" viewBox="0 0 24 24"
            fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
@@ -37,8 +46,9 @@ async function load() {
       <span v-if="page" class="ml-2 truncate border-l border-slate-200 pl-5 text-sm text-slate-500" :title="page.name">
         {{ page.name }}
       </span>
-      <span class="ml-auto shrink-0 rounded-md bg-teal-50 px-2 py-1 text-xs font-medium text-teal-800">只读模式</span>
-      <button v-if="page" class="secondary shrink-0" :disabled="busy" @click="load()">切换整理库</button>
+      <span v-if="page" class="ml-auto shrink-0 rounded-md bg-teal-50 px-2 py-1 text-xs font-medium text-teal-800">{{ page.writable ? '工作库 · 可写' : '只读模式' }}</span>
+      <button v-if="page" class="secondary shrink-0" :disabled="busy" @click="load()">只读打开…</button>
+      <button class="secondary shrink-0" :class="{ 'ml-auto': !page }" :disabled="busy" @click="settings = true">设置</button>
     </header>
 
     <p v-if="error" role="alert" class="bg-rose-50 px-7 py-3 text-center text-sm text-rose-800">{{ error }}</p>
@@ -61,15 +71,19 @@ async function load() {
       </svg>
       <h1 class="mt-5 text-2xl font-semibold">打开整理库</h1>
       <p class="mt-3 text-sm leading-6 text-slate-600">
-        选择旧版使用的 SQLite 数据库（如 organizer.db）。<br>
+        只读查看旧版整理库，或在设置中创建可写工作库。<br>
         浏览时不会修改数据库、扫描下载目录或写入书库。
       </p>
-      <button class="primary mt-7 px-6 py-3" :disabled="busy" @click="load()">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-          <path d="M3 18V5a1 1 0 0 1 1-1h6l3 3h7a1 1 0 0 1 1 1v3M3 19l3-8h16l-3 8z" stroke-linejoin="round" />
-        </svg>
-        {{ busy ? '正在打开…' : '选择整理库' }}
-      </button>
+      <div class="mt-7 flex gap-3">
+        <button class="secondary px-6 py-3" :disabled="busy" @click="load()">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <path d="M3 18V5a1 1 0 0 1 1-1h6l3 3h7a1 1 0 0 1 1 1v3M3 19l3-8h16l-3 8z" stroke-linejoin="round" />
+          </svg>
+          {{ busy ? '正在打开…' : '只读打开…' }}
+        </button>
+        <button class="primary px-6 py-3" :disabled="busy" @click="settings = true">新建或导入工作库</button>
+      </div>
     </section>
   </main>
+  <Settings v-if="settings" :writable="!!page?.writable" @opened="opened" @cancel="settings = false" />
 </template>

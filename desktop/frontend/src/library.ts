@@ -12,6 +12,7 @@ export interface Manga {
 }
 
 export interface Page {
+  writable?: boolean
   stats: Record<Manga['status'] | 'total', number>
   name: string
   total: number
