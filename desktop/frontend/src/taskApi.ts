@@ -1,4 +1,5 @@
 import { Call } from '@wailsio/runtime'
+import { service } from './library'
 
 export interface TaskResult {
   total: number
@@ -26,11 +27,10 @@ export interface TaskProgress {
   seen: boolean
 }
 
-const service = 'github.com/ulleo/ehv-organizer/desktop/internal/library.Service.'
-export const startOrganize = (gids: string[]): Promise<string> => Call.ByName(service + 'StartOrganize', gids)
-export const startFetchTags = (gids: string[] | null): Promise<string> => Call.ByName(service + 'StartFetchTags', gids)
-export const startBatchPack = (gids: string[]): Promise<string> => Call.ByName(service + 'StartBatchPack', gids)
-export const startPackAll = (): Promise<string> => Call.ByName(service + 'StartPackAll')
-export const startScan = (): Promise<string> => Call.ByName(service + 'StartScan')
-export const taskProgress = (id: string): Promise<TaskProgress> => Call.ByName(service + 'TaskProgress', id)
-export const taskSeen = (id: string): Promise<boolean> => Call.ByName(service + 'TaskSeen', id)
+export const startOrganize = (gids: string[]): Promise<string> => Call.ByName(service + '.StartOrganize', gids)
+export const startFetchTags = (gids: string[] | null): Promise<string> => Call.ByName(service + '.StartFetchTags', gids)
+export const startBatchPack = (gids: string[]): Promise<string> => Call.ByName(service + '.StartBatchPack', gids)
+export const startPackAll = (): Promise<string> => Call.ByName(service + '.StartPackAll')
+export const startScan = (): Promise<string> => Call.ByName(service + '.StartScan')
+export const taskProgress = (id: string): Promise<TaskProgress> => Call.ByName(service + '.TaskProgress', id)
+export const taskSeen = (id: string): Promise<boolean> => Call.ByName(service + '.TaskSeen', id)
