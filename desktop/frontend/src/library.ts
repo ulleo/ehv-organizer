@@ -21,7 +21,9 @@ export interface Page {
   items: Manga[]
 }
 
-export const service = 'github.com/ulleo/ehv-organizer/desktop/internal/library.Service'
+const pkg = 'github.com/ulleo/ehv-organizer/desktop/internal/library'
+export const service = pkg + '.Service'
+export const dialogs = pkg + '.Dialogs'
 
 export function openLibrary(): Promise<Page | null> {
   return Call.ByName(service + '.Open')
