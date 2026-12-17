@@ -1,6 +1,7 @@
 package library
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -41,18 +42,24 @@ func (s *Service) StartBatchPack(gids []string) (string, error) {
 	})
 }
 
-func packBatch(db *sql.DB, p Paths, report tasks.Report, gids []string) (tasks.Result, error) {
+func packBatch(pool *sql.DB, p Paths, report tasks.Report, gids []string) (tasks.Result, error) {
 	r := tasks.Result{Total: len(gids)}
 	if p.Kavita == "" {
 		return r, errors.New("请先在设置中选择目标书库。")
 	}
+	conn, err := pool.Conn(context.Background())
+	if err != nil {
+		return r, err
+	}
+	defer conn.Close()
+	db := &packSession{Conn: conn}
 	var lib *cbz.Library
 	for i, gid := range gids {
 		report(i+1, r.Total, "正在打包 · "+gid)
 		book, err := cbz.Load(db, gid)
 		if err == nil && book.Status == "packed" {
 			if lib == nil {
-				lib, err = cbz.NewLibrary(db, p.Kavita, p.Download, p.Export)
+				lib, err = db.checkPaths(db, p)
 			}
 			if err == nil && lib.Verify(book) == nil {
 				r.Skipped++
@@ -65,7 +72,7 @@ func packBatch(db *sql.DB, p Paths, report tasks.Report, gids []string) (tasks.R
 		// Even a failed repair can change reservations. Only share a snapshot
 		// across consecutive read-only checks, and let PackOne recheck each write.
 		lib = nil
-		result, err := PackOne(db, p, gid)
+		result, err := (packStorage{}).packOne(db, p, gid)
 		if err != nil {
 			r.Failed++
 			r.Errors = append(r.Errors, gid+"："+err.Error())

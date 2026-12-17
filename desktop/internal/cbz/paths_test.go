@@ -107,3 +107,37 @@ func TestUnavailableSourceStillProtectsEquivalentUnicodeName(t *testing.T) {
 		t.Fatal("allowed a library beneath a missing source")
 	}
 }
+
+func TestCatalogRechecksFileLinksAndReleasesOnlyMovedOwner(t *testing.T) {
+	db, root := fixture(t), t.TempDir()
+	exec(t, db, "INSERT INTO manga(gid,packed_path) VALUES('ehv:102','other.cbz'),('ehv:103','OTHER.CBZ')")
+	catalog, err := cbz.ReadCatalog(db, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkOwner := func(name string, blocked bool) {
+		t.Helper()
+		lib, err := catalog.Check(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := lib.Resolve("ehv:999", name); (err != nil) != blocked {
+			t.Fatalf("路径 %s 应阻止其他作品使用=%t，实际错误 %v", name, blocked, err)
+		}
+	}
+	catalog.Reserve("ehv:103", "OTHER.CBZ", "new.cbz")
+	checkOwner("other.cbz", true)
+	checkOwner("new.cbz", true)
+	checkOwner("book.cbz", false)
+	dest := filepath.Join(root, "book.cbz")
+	if err := os.WriteFile(dest, []byte("existing"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dest, filepath.Join(root, "other.cbz")); err != nil {
+		t.Skip(err)
+	}
+	checkOwner("book.cbz", true)
+	catalog.Reserve("ehv:102", "other.cbz", "folder/book.cbz")
+	checkOwner("book.cbz", false)
+	checkOwner("folder/book.cbz", true)
+}

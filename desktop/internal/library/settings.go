@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ulleo/ehv-organizer/desktop/internal/safepath"
 	"go.yaml.in/yaml/v4"
 )
 
@@ -22,40 +23,33 @@ func (s *Service) checkKnownSources(p Paths) error {
 	if strings.EqualFold(filepath.Ext(p.Database), ".backup") {
 		return errors.New("备份只能只读打开，请导入到新的工作库文件。")
 	}
-	sources := slices.Collect(maps.Keys(s.sources))
-	for _, root := range s.downloads {
-		if root != p.Download {
-			if err := s.checkDownloads(p, root); err != nil {
-				return err
-			}
+	roots := make(map[string]bool)
+	for _, root := range append(slices.Clone(s.downloads), p.Download) {
+		if root == "" || roots[root] {
+			continue
 		}
-	}
-	return s.checkDownloads(p, p.Download, append(sources, p.Export)...)
-}
-
-// A gallery link may leave the download tree before its first scan.
-func (s *Service) checkDownloads(p Paths, download string, sources ...string) error {
-	var aliases []string
-	if download != "" {
-		entries, err := os.ReadDir(download)
-		if err != nil && !os.IsNotExist(err) {
+		if err := s.checkDownloads(p, root); err != nil {
 			return err
 		}
-		for _, entry := range entries {
-			switch {
-			case entry.Type()&os.ModeSymlink != 0:
-				aliases = append(aliases, filepath.Join(download, entry.Name()))
-			case entry.Type()&os.ModeIrregular != 0:
-				// Go 1.23+ reports Windows directory junctions as irregular.
-				// EvalSymlinks alone does not resolve their physical target.
-				path := filepath.Join(download, entry.Name())
-				if target, err := os.Readlink(path); err == nil {
-					aliases = append(aliases, target)
-				} else if info, statErr := os.Stat(path); statErr != nil || info.IsDir() {
-					return err
-				}
-			}
+		roots[root] = true
+		// remember records both spellings, e.g. /var and /private/var.
+		if resolved, err := safepath.ResolveExisting(root); err == nil {
+			roots[resolved] = true
 		}
+	}
+	sources := []string{p.Export}
+	for path := range s.sources {
+		if !roots[safepath.GalleryParent(path)] {
+			sources = append(sources, path)
+		}
+	}
+	return isolate([]string{p.Database, p.Database + ".backup", s.settingsFile, p.Kavita}, sources...)
+}
+
+func (s *Service) checkDownloads(p Paths, download string, sources ...string) error {
+	aliases, err := safepath.GalleryLinks(download)
+	if err != nil {
+		return err
 	}
 	outputs := []string{p.Database, p.Database + ".backup", s.settingsFile, p.Kavita}
 	sources = append(sources, download)

@@ -4,7 +4,8 @@ import (
 	"database/sql"
 	"errors"
 	"os"
-	"path/filepath"
+
+	"github.com/ulleo/ehv-organizer/desktop/internal/safepath"
 )
 
 // Write runs a single immediate transaction. A failed operation rolls back.
@@ -104,7 +105,7 @@ func (s *Service) remember(paths ...string) {
 		}
 		s.sources[name] = struct{}{}
 		// Keep the original directory protected even if a link later moves.
-		if resolved, err := filepath.EvalSymlinks(name); err == nil {
+		if resolved, err := safepath.ResolveExisting(name); err == nil {
 			s.sources[resolved] = struct{}{}
 		}
 	}

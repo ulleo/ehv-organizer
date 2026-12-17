@@ -9,11 +9,11 @@ import (
 	"github.com/ulleo/ehv-organizer/desktop/internal/safepath"
 )
 
-// Library snapshots all CBZ reservations for one scan or transaction.
-// Rebuild it inside the writer transaction before publishing a new file.
+// Library resolves the reservations for one filesystem check.
 type Library struct {
-	root   string
-	owners map[string][]string
+	root    string
+	owners  map[string][]string
+	folders map[string][]claims
 }
 
 var errUnsafe = errors.New("CBZ 路径不安全")
@@ -25,11 +25,23 @@ func (l *Library) Root() string { return l.root }
 // NewLibrary checks the absolute library root against every historical
 // source_path and any configured download and export paths in sources.
 func NewLibrary(db Reader, root string, sources ...string) (*Library, error) {
-	physical, err := safepath.Physical(root)
+	c, err := ReadCatalog(db, "")
 	if err != nil {
 		return nil, err
 	}
-	l := &Library{root: physical, owners: make(map[string][]string)}
+	return c.Check(root, sources...)
+}
+
+// Catalog holds database values only. A batch can reuse these while the
+// database version is unchanged, but has to resolve links at every boundary.
+type Catalog struct {
+	download string
+	sources  []string
+	folders  map[string]claims
+}
+
+func ReadCatalog(db Reader, download string) (*Catalog, error) {
+	c := &Catalog{download: download, folders: make(map[string]claims)}
 	rows, err := db.Query("SELECT gid, coalesce(source_path,''),coalesce(packed_path,'') FROM manga")
 	if err != nil {
 		return nil, err
@@ -40,21 +52,29 @@ func NewLibrary(db Reader, root string, sources ...string) (*Library, error) {
 		if err := rows.Scan(&gid, &source, &rel); err != nil {
 			return nil, err
 		}
-		if source != "" {
-			sources = append(sources, source)
+		if source != "" && (download == "" || safepath.GalleryParent(source) != download) {
+			c.sources = append(c.sources, source)
 		}
-		if rel == "" {
-			continue
-		}
-		// A broken alias must not prevent unrelated entries from being checked.
-		if _, dest, err := l.destination(rel); err == nil {
-			k := safepath.Key(dest)
-			l.owners[k] = append(l.owners[k], gid)
+		if rel != "" {
+			c.Reserve(gid, "", rel)
 		}
 	}
-	if err := rows.Err(); err != nil {
+	return c, rows.Err()
+}
+
+func (c *Catalog) Check(root string, sources ...string) (*Library, error) {
+	physical, err := safepath.Physical(root)
+	if err != nil {
 		return nil, err
 	}
+	l := &Library{root: physical, owners: make(map[string][]string), folders: make(map[string][]claims)}
+	links, err := safepath.GalleryLinks(c.download)
+	if err != nil {
+		return nil, err
+	}
+	sources = append(sources, c.download)
+	sources = append(sources, links...)
+	sources = append(sources, c.sources...)
 	for _, source := range sources {
 		if source == "" {
 			continue
@@ -66,6 +86,9 @@ func NewLibrary(db Reader, root string, sources ...string) (*Library, error) {
 		if safepath.Overlaps(l.root, path) {
 			return nil, errors.New("书库必须与下载源及导出库分开，不能相同或互相包含。")
 		}
+	}
+	for dir, entries := range c.folders {
+		l.indexFolder(dir, entries)
 	}
 	return l, nil
 }
@@ -84,6 +107,14 @@ func (l *Library) Resolve(gid, rel string) (string, error) {
 	if (err != nil && !os.IsNotExist(err)) || (err == nil && !info.Mode().IsRegular()) {
 		return "", errUnsafe
 	}
+	dir, nameKey := safepath.Key(filepath.Dir(dest)), safepath.Key(filepath.Base(dest))
+	for _, folder := range l.folders[dir] {
+		for owner := range folder[nameKey] {
+			if gid != owner {
+				return "", errReserved
+			}
+		}
+	}
 	for _, owner := range l.owners[safepath.Key(dest)] {
 		if gid != owner {
 			return "", errReserved
@@ -93,8 +124,8 @@ func (l *Library) Resolve(gid, rel string) (string, error) {
 }
 
 func (l *Library) destination(rel string) (string, string, error) {
-	name, err := filepath.Localize(slash(rel))
-	if err != nil || name == "." || strings.Contains(name, ":") {
+	name := localName(rel)
+	if name == "" {
 		return "", "", errUnsafe
 	}
 	abs := filepath.Join(l.root, name)
