@@ -160,12 +160,7 @@ func matchesOriginal(db sqliteReader, root string, book cbz.Book, dest string) b
 	if err != nil {
 		return false
 	}
-	before, err := digest(path)
-	if err != nil {
-		return false
-	}
-	after, err := digest(dest)
-	return err == nil && before == after
+	return sameContents(path, dest)
 }
 
 func chooseArchive(lib *cbz.Library, book cbz.Book, previous archivePath) (archivePath, error) {

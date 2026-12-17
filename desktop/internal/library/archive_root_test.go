@@ -158,7 +158,7 @@ func TestYAMLImportRebuildsOnlyRegisteredOrIdenticalCopiesWithoutID(t *testing.T
 			t.Chdir(root)
 			t.Setenv("HOME", root)
 			t.Setenv("USERPROFILE", root)
-			makeLegacy(t, root, "UPDATE manga SET target_folder='作者'")
+			legacy := makeLegacy(t, root, "UPDATE manga SET target_folder='作者'")
 			cfg := filepath.Join(root, "old.yaml")
 			if err := os.WriteFile(cfg, []byte("paths:\n  database: legacy.db\n  ehviewer_download: downloads\n  kavita_library: original\n"), 0600); err != nil {
 				t.Fatal(err)
@@ -186,6 +186,12 @@ func TestYAMLImportRebuildsOnlyRegisteredOrIdenticalCopiesWithoutID(t *testing.T
 			}
 			req.Paths.Database = filepath.Join(root, "work.db")
 			req.Paths.Kavita = filepath.Join(root, choice)
+			if choice == "copy" {
+				req.LegacyDatabase = filepath.Join(root, "copy.db")
+				if err := os.WriteFile(req.LegacyDatabase, readBytes(t, legacy), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if _, err := s.Configure(req); err != nil {
 				t.Fatal(err)
 			}
@@ -226,5 +232,35 @@ func TestSwitchToEmptyLibraryCannotReplacePagesWithSidecars(t *testing.T) {
 	}
 	if r, err := s.Pack("ehv:42"); err != nil || !r.Rebuild {
 		t.Fatalf("原库未沿用已登记旧包：%+v %v", r, err)
+	}
+}
+
+func TestYAMLDoesNotTransferArchiveOwnershipToAnotherDatabase(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
+	makeLegacy(t, root, "DELETE FROM manga_series; DELETE FROM tags; DELETE FROM manga")
+	other := makeLegacy(t, t.TempDir(), "UPDATE manga SET target_folder='作者'")
+	cfg := filepath.Join(root, "old.yaml")
+	if err := os.WriteFile(cfg, []byte("paths:\n  database: legacy.db\n  ehviewer_download: downloads\n  kavita_library: original\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	oldRoot := filepath.Join(root, "original")
+	const rel = "作者/原件.cbz"
+	before := priorCBZ(t, oldRoot, rel)
+	s := desktop(t, root)
+	req, err := s.Preview(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.LegacyDatabase, req.Paths.Database = other, filepath.Join(root, "work.db")
+	if _, err := s.Configure(req); err == nil {
+		if _, err := s.Pack("ehv:1"); err == nil {
+			t.Error("混用了另一书库的无 GID 旧件")
+		}
+	}
+	if !bytes.Equal(before, readBytes(t, filepath.Join(oldRoot, rel))) {
+		t.Fatal("另一书库原件已被改写")
 	}
 }

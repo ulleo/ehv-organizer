@@ -25,9 +25,16 @@ func (s *Service) importCopy(req Setup, p *Paths) error {
 			return err
 		}
 		p.Network, p.CookieFile = legacy.Paths.Network, legacy.Paths.CookieFile
-		originalRoot = legacy.Paths.Kavita
 		if source == "" {
 			source = legacy.LegacyDatabase
+		}
+		// Selecting another catalog must not grant ownership of the YAML
+		// library's ID-less archives. A relocated identical copy is safe.
+		if legacy.LegacyDatabase != "" {
+			if source != legacy.LegacyDatabase && !sameContents(source, legacy.LegacyDatabase) {
+				return errors.New("所选旧库与 YAML 中的整理库不一致，请核对文件或单独导入旧库。")
+			}
+			originalRoot = legacy.Paths.Kavita
 		}
 		if err := s.checkDownloads(*p, legacy.Paths.Download, legacy.Paths.Export, req.LegacyConfig); err != nil {
 			return err
@@ -74,6 +81,20 @@ func (s *Service) importCopy(req Setup, p *Paths) error {
 		return fmt.Errorf("升级失败，已保留原库及备份：%w", err)
 	}
 	return nil
+}
+
+func sameContents(a, b string) bool {
+	for _, path := range []string{a, b} {
+		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+			return false
+		}
+	}
+	before, err := digest(a)
+	if err != nil {
+		return false
+	}
+	after, err := digest(b)
+	return err == nil && before == after
 }
 
 func digest(path string) (string, error) {
