@@ -15,7 +15,7 @@ func (s *Service) TaskProgress(id string) (tasks.Progress, error) {
 func (s *Service) TaskSeen(id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.tasks.Seen(id) {
+	if s.stopping || !s.tasks.Seen(id) {
 		return false
 	}
 	if s.restoredTask != "" {

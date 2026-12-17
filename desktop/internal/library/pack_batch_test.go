@@ -251,3 +251,29 @@ func TestBatchPackShutdownWaitsForRollbackAndCommit(t *testing.T) {
 		t.Fatalf("重复提示已读的任务：%+v %v", got, err)
 	}
 }
+
+func TestTaskAcknowledgmentAfterShutdownDoesNotClaimUnreadResult(t *testing.T) {
+	s, p := packSetup(t)
+	id, err := s.StartPackAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := s.ServiceShutdown(); err != nil {
+			t.Fatal(err)
+		}
+		if s.TaskSeen(id) {
+			t.Error("退出落盘后仍确认已读")
+		}
+		s = desktop(t, filepath.Dir(p.Database))
+		if _, err := s.Resume(); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.TaskProgress(""); err != nil || got.ID != id || got.Seen {
+			t.Fatalf("未保留未读终态：%+v %v", got, err)
+		}
+	}
+	if !s.TaskSeen(id) || s.TaskSeen(id) {
+		t.Fatal("未读结果应只确认一次")
+	}
+}
