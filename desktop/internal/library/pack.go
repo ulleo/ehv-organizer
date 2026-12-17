@@ -1,0 +1,202 @@
+package library
+
+import (
+	"crypto/rand"
+	"database/sql"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+
+	"github.com/ulleo/ehv-organizer/desktop/internal/cbz"
+)
+
+type PackResult struct {
+	Path    string   `json:"path"`
+	Pages   int      `json:"pages"`
+	Skipped []string `json:"skipped"`
+}
+
+func (s *Service) Pack(gid string) (*PackResult, error) {
+	var result *PackResult
+	err := WithWritable(s, func(db *sql.DB, p Paths) error {
+		var err error
+		result, err = PackOne(db, p, gid)
+		return err
+	})
+	return result, err
+}
+
+// PackOne runs within WithWritable, including any post-commit cleanup.
+func PackOne(db *sql.DB, p Paths, gid string) (*PackResult, error) {
+	return packStorage{}.PackOne(db, p, gid)
+}
+
+type packStorage struct {
+	Sync   func(*os.File) error
+	Link   func(*os.Root, string, string) error
+	Commit func(*sql.Tx) error
+}
+
+func (disk packStorage) PackOne(db *sql.DB, p Paths, gid string) (*PackResult, error) {
+	if disk.Commit == nil {
+		disk.Commit = (*sql.Tx).Commit
+	}
+	if disk.Sync == nil {
+		disk.Sync = (*os.File).Sync
+	}
+	if disk.Link == nil {
+		disk.Link = (*os.Root).Link
+	}
+	result, err := disk.packBook(db, p, gid)
+	if err != nil {
+		if staleErr := recheckPack(db, p, gid); staleErr != nil {
+			return nil, fmt.Errorf("%w；更新待重打状态失败：%v", err, staleErr)
+		}
+	}
+	return result, err
+}
+
+func recheckPack(db *sql.DB, p Paths, gid string) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	book, err := cbz.Load(tx, gid)
+	if err != nil || book.Status != "packed" {
+		return nil
+	}
+	lib, err := cbz.NewLibrary(tx, p.Kavita, p.Download, p.Export)
+	if err != nil {
+		return err
+	}
+	if lib.Verify(book) == nil {
+		return nil
+	}
+	if _, err := tx.Exec("UPDATE manga SET status='organized',updated_at=strftime('%Y-%m-%d %H:%M:%f000','now') WHERE gid=?", gid); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (disk packStorage) packBook(db *sql.DB, p Paths, gid string) (result *PackResult, err error) {
+	book, err := cbz.Load(db, gid)
+	if err != nil {
+		return nil, err
+	}
+	lib, err := cbz.NewLibrary(db, p.Kavita, p.Download, p.Export)
+	if err != nil {
+		return nil, err
+	}
+	if len(book.Candidates) == 0 {
+		return nil, fmt.Errorf("未分组（_unknown），请先整理到位")
+	}
+	old, err := previousArchive(lib, book)
+	if err != nil {
+		return nil, fmt.Errorf("名称冲突，保留旧件 %s：%w", book.PackedPath, err)
+	}
+	target, err := chooseArchive(lib, book)
+	rel, dest := target.rel, target.dest
+	if err != nil {
+		return nil, err
+	}
+	if old.info != nil && target.info != nil && !sameVersion(old.info, target.info) {
+		return nil, fmt.Errorf("同一作品存在两份 CBZ，保留两份文件，请核对路径冲突：%s、%s", old.rel, rel)
+	}
+	dir, err := openOutputDir(filepath.Dir(dest))
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	tmp := ".ehv-" + rand.Text() + ".tmp"
+	f, err := dir.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+	if err != nil {
+		return nil, err
+	}
+	result = &PackResult{Path: rel, Skipped: []string{}}
+	err = writeArchive(f, book, result)
+	if err == nil {
+		err = disk.Sync(f)
+	}
+	prepared, statErr := f.Stat()
+	closeErr := f.Close()
+	if statErr != nil {
+		return nil, fmt.Errorf("无法核对临时文件 %s：%w", tmp, statErr)
+	}
+	defer func() {
+		if issue := removeVerified(dir, tmp, prepared); issue != nil {
+			warning := fmt.Sprintf("临时文件清理失败：%s（%v）", tmp, issue)
+			if err != nil {
+				err = fmt.Errorf("%w；%s", err, warning)
+			} else {
+				result.Skipped = append(result.Skipped, warning)
+			}
+		}
+	}()
+	if err != nil {
+		return nil, err
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	current, err := cbz.Load(tx, gid)
+	if err != nil || !reflect.DeepEqual(book, current) {
+		return nil, fmt.Errorf("打包期间整理信息已变化，请重新打包")
+	}
+	lib, err = cbz.NewLibrary(tx, p.Kavita, p.Download, p.Export)
+	if err != nil {
+		return nil, err
+	}
+	if path, err := lib.Resolve(gid, rel); err != nil || path != dest || !sameDirectory(dir, filepath.Dir(dest)) {
+		return nil, fmt.Errorf("打包期间目标路径已变化或被占用：%s", rel)
+	}
+	if book.PackedPath != "" {
+		prior, err := previousArchive(lib, book)
+		if err != nil || old.dest != prior.dest || old.info != nil && !sameVersion(old.info, prior.info) {
+			return nil, fmt.Errorf("打包期间旧 CBZ 已变化，请核对后重试")
+		}
+	}
+	pub := publication{packStorage: disk, dir: dir, target: target, tmp: tmp, prepared: prepared}
+	err = pub.publish()
+	if err == nil {
+		var update sql.Result
+		update, err = tx.Exec("UPDATE manga SET packed_path=?,status='packed',updated_at=strftime('%Y-%m-%d %H:%M:%f000','now') WHERE gid=?", rel, gid)
+		if err == nil {
+			if n, _ := update.RowsAffected(); n != 1 {
+				err = fmt.Errorf("整理记录已变化")
+			}
+		}
+	}
+	if err == nil {
+		err = disk.Commit(tx)
+	}
+	if err != nil {
+		tx.Rollback()
+		return nil, pub.recover(db, p, book, err, false)
+	}
+	lib, checkErr := cbz.NewLibrary(db, p.Kavita, p.Download, p.Export)
+	if checkErr != nil {
+		return nil, pub.recover(db, p, book, checkErr, true)
+	}
+	if currentPath, checkErr := lib.Resolve(gid, rel); checkErr != nil || currentPath != dest || !pub.intact() {
+		return nil, pub.recover(db, p, book, fmt.Errorf("提交期间目标文件已变化"), true)
+	}
+	if pub.backup != "" {
+		if err := removeVerified(dir, pub.backup, target.info); err != nil {
+			result.Skipped = append(result.Skipped, fmt.Sprintf("备份清理失败：%s（%v）", pub.backup, err))
+		}
+	}
+	if old.info != nil && target.info == nil {
+		if err := cleanupOld(db, p, gid, old); err != nil {
+			result.Skipped = append(result.Skipped, fmt.Sprintf("旧件清理失败：%s（%v）", old.rel, err))
+		}
+	}
+	return result, nil
+}
