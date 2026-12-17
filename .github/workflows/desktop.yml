@@ -30,83 +30,15 @@ jobs:
           cache-dependency-path: desktop/go.sum
       - run: npm ci
       - run: npm run test:desktop
-      - run: npm run build:desktop
+      - name: 构建本地桌面应用
+        run: npm run package:desktop
       - run: go test ./...
         working-directory: desktop
-      - name: 构建桌面应用
-        working-directory: desktop
-        shell: pwsh
-        run: |
-          if ($IsWindows) {
-            go build -tags production -ldflags='-H windowsgui' -o "$env:RUNNER_TEMP/ehv-organizer.exe" .
-          } else {
-            go build -tags production -o "$env:RUNNER_TEMP/ehv-organizer" .
-          }
-      - name: 检查 macOS 应用进程
-        if: runner.os == 'macOS'
-        timeout-minutes: 1
-        shell: bash
-        run: |
-          smoke=$(mktemp -d "$RUNNER_TEMP/ehv-smoke.XXXXXX")
-          cd "$smoke"
-          HOME="$smoke" "$RUNNER_TEMP/ehv-organizer" &
-          app=$!
-          trap 'kill "$app" 2>/dev/null || true' EXIT
-          sleep 10
-          kill -0 "$app"
-          echo "桌面进程 $app 已持续运行 10 秒"
-      - name: 检查 Windows 应用窗口
-        if: runner.os == 'Windows'
-        timeout-minutes: 2
-        shell: pwsh
-        run: |
-          # Wails 单实例模式还会创建隐藏窗口，直接查找本进程的可见主窗口。
-          Add-Type -Name Windows -Namespace Smoke -MemberDefinition @'
-          [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-          public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, IntPtr className, string title);
-          [DllImport("user32.dll")]
-          public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
-          [DllImport("user32.dll")]
-          public static extern bool IsWindowVisible(IntPtr hwnd);
-          '@
-          $smoke = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/ehv-smoke").FullName
-          $env:USERPROFILE = $smoke
-          $env:APPDATA = $smoke
-          $env:LOCALAPPDATA = $smoke
-          $stderr = "$smoke/stderr.log"
-          $timer = [Diagnostics.Stopwatch]::StartNew()
-          $app = Start-Process -FilePath "$env:RUNNER_TEMP/ehv-organizer.exe" -WorkingDirectory $smoke -RedirectStandardError $stderr -PassThru
-          try {
-            # 保留 10 秒存活检查，允许 WebView2 冷启动走完自身 60 秒的初始化超时。
-            if ($app.WaitForExit(10000)) {
-              throw "桌面应用提前退出，退出码 $($app.ExitCode)"
-            }
-            do {
-              $hwnd = [IntPtr]::Zero
-              $hidden = $false
-              while (($hwnd = [Smoke.Windows]::FindWindowEx([IntPtr]::Zero, $hwnd, [IntPtr]::Zero, 'EHV Organizer')) -ne [IntPtr]::Zero) {
-                [uint32]$owner = 0
-                [void][Smoke.Windows]::GetWindowThreadProcessId($hwnd, [ref]$owner)
-                if ($owner -ne $app.Id) { continue }
-                if ([Smoke.Windows]::IsWindowVisible($hwnd)) {
-                  $app.Refresh()
-                  Write-Host "已检测到 EHV Organizer 可见主窗口，耗时 $($timer.Elapsed)，进程主窗口匹配 $($app.MainWindowHandle -eq $hwnd)"
-                  return
-                }
-                $hidden = $true
-              }
-              if ($app.WaitForExit(500)) {
-                throw "等待窗口时应用退出，退出码 $($app.ExitCode)"
-              }
-            } while ($timer.Elapsed.TotalSeconds -lt 75)
-            throw "未找到 EHV Organizer 可见主窗口，标题匹配但隐藏 $hidden"
-          } catch {
-            $webview = Select-String -Path $stderr -Pattern '\[WebView2\] Environment created successfully' -Quiet
-            # 只保留初始化失败类型、超时或错误码，省略文件名和堆栈。
-            $reason = 'WebView2 controller did not complete initialisation within [0-9.ms]+|error creating controller with [0-9a-f]+|failed to create WebView2 environment: HRESULT 0x[0-9a-f]+|The parameter is incorrect\.|Access is denied\.'
-            $errors = Select-String -Path $stderr -Pattern "\[WebView2 Error\](?: ($reason))?|error starting service|panic:|fatal error:" -AllMatches
-            Write-Host "WebView2 环境已创建 $webview，启动错误标记 $($errors.Matches.Value -join ', ')"
-            throw
-          } finally {
-            if (-not $app.HasExited) { $app.Kill($true) }
-          }
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: .python-version
+      - uses: astral-sh/setup-uv@v7
+      - name: 构建旧版前端供隔离样本对照
+        run: npm run build
+      - name: 验证产物启动、退出、重开与新旧版切换回退
+        run: uv run --locked pytest -q desktop/acceptance
