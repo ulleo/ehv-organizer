@@ -46,7 +46,7 @@ func (s *Service) Detail(gid string) (*Detail, error) {
 }
 
 // Read-only browsing does not run the legacy is_special migration.
-func specialColumn(db *sql.DB) string {
+func specialColumn(db sqliteReader) string {
 	var exists bool
 	err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('manga') WHERE lower(name)='is_special')").Scan(&exists)
 	if err == nil && !exists {
@@ -55,7 +55,7 @@ func specialColumn(db *sql.DB) string {
 	return "is_special"
 }
 
-func readDetail(db *sql.DB, gid string) (*Detail, error) {
+func readDetail(db sqliteReader, gid string) (*Detail, error) {
 	d := Detail{Tags: []Tag{}, Series: []Membership{}}
 	err := db.QueryRow(`SELECT gid, coalesce(token,'') <> '', title, coalesce(final_title,''),
         coalesce(category,''), coalesce(language,''), status, replace(updated_at,' ','T'),
