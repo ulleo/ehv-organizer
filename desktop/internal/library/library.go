@@ -36,6 +36,7 @@ type Manga struct {
 
 type Service struct {
 	savedSources int
+	restoredTask string
 	downloads    []string
 	tasks        tasks.Manager
 	stopping     bool
@@ -67,6 +68,8 @@ func (s *Service) Open() (*Page, error) {
 		if err := s.rememberLibrary(s.path); err != nil {
 			return nil, err
 		}
+		s.tasks.Restore(tasks.Progress{})
+		s.restoredTask = ""
 		s.path = path
 		s.current = Paths{}
 		s.identity = nil

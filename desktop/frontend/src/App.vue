@@ -10,7 +10,7 @@ import Settings from './Settings.vue'
 import { resume } from './settings'
 
 const browser = ref<InstanceType<typeof LibraryBrowser>>()
-const { start, running } = provideTasks(() => browser.value?.refresh())
+const { start, running, restoreTasks } = provideTasks(() => browser.value?.refresh())
 const generation = ref(0)
 const settings = ref(false)
 const confirmPack = ref(false)
@@ -20,6 +20,7 @@ const error = ref('')
 
 function opened(result: Page) {
   generation.value++
+  restoreTasks(!!result.writable)
   page.value = result
   settings.value = false
   error.value = ''

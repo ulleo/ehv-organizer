@@ -195,3 +195,19 @@ it('待整理和未分组目录不提供目录打包入口', async () => {
   }
   app.unmount()
 })
+
+it('工作库恢复完成后再读取该库的未读任务', async () => {
+  let finish!: (p: typeof page) => void
+  api.resume.mockReturnValue(new Promise(done => { finish = done }))
+  let ready = false
+  api.taskProgress.mockImplementation(async () => ready ? completed : { task_id: '' })
+  api.taskSeen.mockResolvedValue(true)
+  api.searchManga.mockResolvedValue(page)
+  const app = mount(App)
+  await flushPromises()
+  ready = true
+  finish(page)
+  await flushPromises()
+  expect(app.text()).toContain('一条扫描提示')
+  app.unmount()
+})

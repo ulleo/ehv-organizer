@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -234,5 +235,19 @@ func TestBatchPackShutdownWaitsForRollbackAndCommit(t *testing.T) {
 	}
 	if names, err := os.ReadDir(filepath.Join(p.Kavita, "Artist")); err != nil || len(names) != 2 {
 		t.Fatal(names, err)
+	}
+	recovered, err := next.TaskProgress("")
+	if err != nil || !reflect.DeepEqual(recovered, done) || !next.TaskSeen(id) || next.TaskSeen(id) {
+		t.Fatalf("未恢复同一任务的未读结果：%+v %v", recovered, err)
+	}
+	if err := next.ServiceShutdown(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := desktop(t, filepath.Dir(p.Database))
+	if _, err := reopened.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := reopened.TaskProgress(""); err != nil || got.ID != "" && !got.Seen {
+		t.Fatalf("重复提示已读的任务：%+v %v", got, err)
 	}
 }
