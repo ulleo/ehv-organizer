@@ -10,7 +10,7 @@ import (
 
 type Paths struct {
 	Translations string  `json:"translations" yaml:"translations"`
-	CookieFile   string  `json:"cookie" yaml:"cookie"`
+	CookieFile   string  `json:"-" yaml:"cookie"`
 	Network      Network `json:"-" yaml:"exhentai"`
 	Database     string  `json:"database" yaml:"database"`
 	Download     string  `json:"ehviewer_download" yaml:"ehviewer_download"`
@@ -61,10 +61,10 @@ func (s *Service) Configure(req Setup) (*Page, error) {
 			if p == (Paths{Database: p.Database}) {
 				p = saved
 			}
-			p.Network = saved.Network
+			p.Network, p.CookieFile = saved.Network, saved.CookieFile
 		}
 	case "save":
-		p.Network = s.current.Network
+		p.Network, p.CookieFile = s.current.Network, s.current.CookieFile
 		expected = s.identity
 		if expected == nil || p.Database != s.current.Database {
 			return nil, errors.New("只可保存当前工作库的设置。")

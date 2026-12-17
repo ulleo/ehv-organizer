@@ -7,7 +7,6 @@ export interface Paths {
   ehviewer_database: string
   kavita_library: string
   translations: string
-  cookie: string
 }
 
 export interface Setup {

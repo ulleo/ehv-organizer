@@ -128,7 +128,12 @@ func absolute(value string) (string, error) {
 }
 
 func (p *Paths) resolve() error {
-	for _, v := range []*string{&p.Database, &p.Download, &p.Export, &p.Kavita, &p.Translations, &p.CookieFile} {
+	cookie, err := absolute(p.CookieFile)
+	if err != nil {
+		return errors.New("旧版 Cookie 文件路径无效。")
+	}
+	p.CookieFile = cookie
+	for _, v := range []*string{&p.Database, &p.Download, &p.Export, &p.Kavita, &p.Translations} {
 		path, err := absolute(*v)
 		if err != nil {
 			return err
