@@ -105,3 +105,16 @@ func (l *Library) destination(rel string) (string, string, error) {
 	}
 	return abs, dest, nil
 }
+
+// Previous locates an existing registered copy. A missing path may be
+// reserved by another record. Only Resolve may authorize a new destination.
+func (l *Library) Previous(gid, rel string) (string, error) {
+	name, _, err := l.destination(rel)
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Lstat(name); os.IsNotExist(err) {
+		return "", nil
+	}
+	return l.Resolve(gid, rel)
+}

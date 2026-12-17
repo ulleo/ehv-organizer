@@ -1,0 +1,181 @@
+package library
+
+import (
+	"archive/zip"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/ulleo/ehv-organizer/desktop/internal/cbz"
+	"github.com/ulleo/ehv-organizer/desktop/internal/safepath"
+)
+
+type archivePath struct {
+	rel, dest string
+	info      os.FileInfo
+}
+
+func sameVersion(a, b os.FileInfo) bool {
+	return a != nil && b != nil && os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+}
+
+func (p *archivePath) openOwned(gid string, registered bool) (*os.File, *zip.Reader, error) {
+	f, err := os.Open(p.dest)
+	if err != nil {
+		return nil, nil, err
+	}
+	fail := func(err error) (*os.File, *zip.Reader, error) { f.Close(); return nil, nil, err }
+	info, err := f.Stat()
+	if err != nil || !sameVersion(info, p.info) || !singleLink(p.dest, info) {
+		return fail(errors.New("CBZ 已变化或存在硬链接"))
+	}
+	p.info = info // Windows resolves the file ID lazily for path-based FileInfo.
+	z, err := zip.NewReader(f, info.Size())
+	if err != nil {
+		return fail(err)
+	}
+	if err := checkOwnership(z, gid, registered); err != nil {
+		return fail(err)
+	}
+	return f, z, nil
+}
+
+// Even a registered path can belong to another work. Every Gid in every
+// root metadata entry must agree. An unregistered copy needs a positive ID.
+func checkOwnership(z *zip.Reader, gid string, known bool) error {
+	for _, entry := range z.File {
+		if !strings.EqualFold(entry.Name, "ComicInfo.xml") {
+			continue
+		}
+		const limit = 8 << 20
+		if entry.UncompressedSize64 > limit {
+			return errors.New("ComicInfo 文件过大")
+		}
+		r, err := entry.Open()
+		if err != nil {
+			return err
+		}
+		data, err := io.ReadAll(io.LimitReader(r, limit+1))
+		r.Close()
+		if err != nil {
+			return err
+		}
+		var doc struct {
+			IDs []string `xml:"Gid"`
+		}
+		if err := xml.Unmarshal(data, &doc); err != nil {
+			return err
+		}
+		for _, id := range doc.IDs {
+			if id = strings.TrimSpace(id); id == "" {
+				continue
+			}
+			if id != gid {
+				return errors.New("GID 不一致")
+			}
+			known = true
+		}
+	}
+	if !known {
+		return errors.New("CBZ 归属不明")
+	}
+	return nil
+}
+
+func previousArchive(lib *cbz.Library, book cbz.Book) (archivePath, error) {
+	if book.PackedPath == "" {
+		return archivePath{}, nil
+	}
+	dest, err := lib.Previous(book.GID, book.PackedPath)
+	if dest == "" {
+		return archivePath{}, err
+	}
+	if err != nil {
+		return archivePath{}, err
+	}
+	info, err := os.Lstat(dest)
+	old := archivePath{book.PackedPath, dest, info}
+	if os.IsNotExist(err) {
+		return old, nil
+	}
+	if err != nil {
+		return archivePath{}, err
+	}
+	f, _, err := old.openOwned(book.GID, true)
+	if err != nil {
+		return archivePath{}, err
+	}
+	f.Close()
+	return old, nil
+}
+
+func chooseArchive(lib *cbz.Library, book cbz.Book) (archivePath, error) {
+	names := slices.Clone(book.Candidates)
+	old := safepath.Key(strings.ReplaceAll(book.PackedPath, "\\", "/"))
+	if len(names) == 2 && safepath.Key(names[1]) == old {
+		names[0], names[1] = names[1], names[0]
+	}
+	for _, rel := range names {
+		dest, err := lib.Resolve(book.GID, rel)
+		if err != nil {
+			continue
+		}
+		info, err := os.Lstat(dest)
+		path := archivePath{rel, dest, info}
+		if os.IsNotExist(err) {
+			return path, nil
+		}
+		if err == nil {
+			f, _, err := path.openOwned(book.GID, safepath.Key(rel) == old)
+			if err == nil {
+				f.Close()
+				return path, nil
+			}
+		}
+	}
+	return archivePath{}, fmt.Errorf("名称冲突或路径不安全，请检查书库和同名作品")
+}
+
+// Paths from Resolve are physical. Use the verified parent handle for each
+// mkdir, and retain the leaf handle for every publication and rollback.
+func openOutputDir(path string) (*os.Root, error) {
+	dir, err := os.OpenRoot(path)
+	if os.IsNotExist(err) && filepath.Dir(path) != path {
+		parent, err := openOutputDir(filepath.Dir(path))
+		if err != nil {
+			return nil, err
+		}
+		defer parent.Close()
+		name := filepath.Base(path)
+		if err := parent.Mkdir(name, 0755); err != nil {
+			return nil, err
+		}
+		return parent.OpenRoot(name)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !sameDirectory(dir, path) {
+		dir.Close()
+		return nil, errors.New("书库目录已变化")
+	}
+	return dir, nil
+}
+
+func sameDirectory(dir *os.Root, path string) bool {
+	held, err := dir.Stat(".")
+	if err != nil {
+		return false
+	}
+	actual, err := os.Lstat(path)
+	if err != nil || !actual.IsDir() || !os.SameFile(held, actual) {
+		return false
+	}
+	resolved, err := safepath.Physical(path)
+	return err == nil && resolved == path
+}
