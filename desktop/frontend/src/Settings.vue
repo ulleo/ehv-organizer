@@ -15,7 +15,7 @@ const rows = [
 
 function blank(mode: Setup['mode']): Setup {
   return { mode, legacy_config: '', legacy_database: '', paths: {
-    database: '', ehviewer_download: '', ehviewer_database: '', kavita_library: '', translations: '', cookie: '',
+    database: '', ehviewer_download: '', ehviewer_database: '', kavita_library: '', translations: '',
   } }
 }
 

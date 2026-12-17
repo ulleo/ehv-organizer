@@ -23,7 +23,7 @@ func (s *Service) importCopy(req Setup, p *Paths) error {
 		if err != nil {
 			return err
 		}
-		p.Network = legacy.Paths.Network
+		p.Network, p.CookieFile = legacy.Paths.Network, legacy.Paths.CookieFile
 		if source == "" {
 			source = legacy.LegacyDatabase
 		}

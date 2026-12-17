@@ -9,6 +9,8 @@ import (
 )
 
 type Result struct {
+	Fetched        int      `json:"fetched"`
+	Skipped        int      `json:"skipped"`
 	Total          int      `json:"total"`
 	New            int      `json:"new"`
 	Updated        int      `json:"updated"`
