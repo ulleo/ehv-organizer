@@ -285,3 +285,34 @@ func TestPackSidecarCannotReplaceOnlyPages(t *testing.T) {
 		t.Fatalf("唯一的图片损坏 %q %v", data, err)
 	}
 }
+
+func TestPackDamagedIdentityDoesNotBelongToBook(t *testing.T) {
+	s, p := packSetup(t)
+	old := priorCBZ(t, p.Kavita, ordinary, "ehv:42</Gid></ComicInfo><ComicInfo><Gid>ehv:9")
+	editPack(t, s, "UPDATE manga SET packed_path=?", ordinary)
+	if _, err := s.Pack("ehv:42"); err == nil || !bytes.Equal(readBytes(t, filepath.Join(p.Kavita, ordinary)), old) {
+		t.Fatalf("覆盖了身份损坏的旧件 %v", err)
+	}
+}
+
+func TestPackRejectedDuringActiveScan(t *testing.T) {
+	s, p := packSetup(t)
+	t.Cleanup(func() { s.ServiceShutdown() })
+	id, err := s.StartScan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	progress, err := s.TaskProgress(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if progress.Status != "running" {
+		t.Skip("扫描已经完成")
+	}
+	if _, err := s.Pack("ehv:42"); err == nil || !strings.Contains(err.Error(), "后台任务") {
+		t.Fatalf("后台任务期间应拒绝单本请求 %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(p.Kavita, ordinary)); !os.IsNotExist(err) {
+		t.Fatal("后台任务期间意外打包")
+	}
+}

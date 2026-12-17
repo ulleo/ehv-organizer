@@ -19,6 +19,9 @@ type PackResult struct {
 }
 
 func (s *Service) Pack(gid string) (*PackResult, error) {
+	if task, _ := s.TaskProgress(""); task.Status == "running" {
+		return nil, errors.New("已有后台任务正在运行，请等待完成后重试。")
+	}
 	var result *PackResult
 	err := WithWritable(s, func(db *sql.DB, p Paths) error {
 		var err error
@@ -121,6 +124,7 @@ func (disk packStorage) packBook(db *sql.DB, p Paths, gid string) (result *PackR
 	if err != nil {
 		return nil, err
 	}
+	defer f.Close()
 	result = &PackResult{Path: rel, Skipped: []string{}}
 	prior := old
 	if prior.info == nil {
@@ -134,6 +138,10 @@ func (disk packStorage) packBook(db *sql.DB, p Paths, gid string) (result *PackR
 	closeErr := f.Close()
 	if statErr != nil {
 		return nil, fmt.Errorf("无法核对临时文件 %s：%w", tmp, statErr)
+	}
+	// Windows may set the final modification time only when the write handle closes.
+	if closed, err := dir.Lstat(tmp); err == nil && os.SameFile(prepared, closed) && closed.Size() == prepared.Size() {
+		prepared = closed
 	}
 	defer func() {
 		if issue := removeVerified(dir, tmp, prepared); issue != nil {

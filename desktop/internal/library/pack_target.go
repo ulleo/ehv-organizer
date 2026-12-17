@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"encoding/xml"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -63,18 +62,12 @@ func checkOwnership(z *zip.Reader, gid string, known bool) error {
 		if err != nil {
 			return err
 		}
-		data, err := io.ReadAll(io.LimitReader(r, limit+1))
+		ids, err := metadataIDs(r)
 		r.Close()
 		if err != nil {
 			return err
 		}
-		var doc struct {
-			IDs []string `xml:"Gid"`
-		}
-		if err := xml.Unmarshal(data, &doc); err != nil {
-			return err
-		}
-		for _, id := range doc.IDs {
+		for _, id := range ids {
 			if id = strings.TrimSpace(id); id == "" {
 				continue
 			}
@@ -88,6 +81,38 @@ func checkOwnership(z *zip.Reader, gid string, known bool) error {
 		return errors.New("CBZ 归属不明")
 	}
 	return nil
+}
+
+// Consume to EOF to validate the entry CRC and reject multiple XML roots.
+func metadataIDs(r io.Reader) ([]string, error) {
+	decoder := xml.NewDecoder(r)
+	var doc struct {
+		IDs []string `xml:"Gid"`
+	}
+	readRoot := false
+	for {
+		token, err := decoder.Token()
+		if err == io.EOF && readRoot {
+			return doc.IDs, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		switch t := token.(type) {
+		case xml.StartElement:
+			if readRoot {
+				return nil, errors.New("ComicInfo 存在多个根节点")
+			}
+			if err := decoder.DecodeElement(&doc, &t); err != nil {
+				return nil, err
+			}
+			readRoot = true
+		case xml.CharData:
+			if strings.TrimSpace(string(t)) != "" {
+				return nil, errors.New("ComicInfo 包含无效文本")
+			}
+		}
+	}
 }
 
 func previousArchive(lib *cbz.Library, book cbz.Book) (archivePath, error) {
@@ -139,7 +164,7 @@ func chooseArchive(lib *cbz.Library, book cbz.Book, previous archivePath) (archi
 			}
 		}
 	}
-	return archivePath{}, fmt.Errorf("名称冲突或路径不安全，请检查书库和同名作品")
+	return archivePath{}, errors.New("名称冲突或路径不安全，请检查书库和同名作品")
 }
 
 // Paths from Resolve are physical. Use the verified parent handle for each
