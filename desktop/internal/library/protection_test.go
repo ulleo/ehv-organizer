@@ -224,3 +224,67 @@ func TestProtectOriginalDirectoryEvenIfAliasMoves(t *testing.T) {
 		t.Fatal("符号链接变动后允许写入原下载目录")
 	}
 }
+
+func TestProtectUnscannedDownloadAliases(t *testing.T) {
+	root := t.TempDir()
+	p := library.Paths{Database: filepath.Join(root, "work.db"), Download: filepath.Join(root, "download")}
+	gallery := filepath.Join(root, "physical", "1-book")
+	for _, dir := range []string{p.Download, gallery} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(gallery, filepath.Join(p.Download, "1-book")); err != nil {
+		t.Skipf("无法创建目录符号链接：%v", err)
+	}
+	p.Kavita = gallery
+	if _, err := desktop(t, root).Configure(library.Setup{Mode: "create", Paths: p}); err == nil {
+		t.Fatal("首次配置允许把未扫描的下载目录设为书库")
+	}
+	p.Kavita = ""
+	s := scanLibrary(t, p)
+	for _, dest := range []string{gallery, filepath.Join(gallery, "cbz"), filepath.Dir(gallery)} {
+		p.Kavita = dest
+		if _, err := s.Configure(library.Setup{Mode: "save", Paths: p}); err == nil {
+			t.Errorf("未扫描时允许将源目录或上下级设为书库：%s", dest)
+		}
+	}
+}
+
+func TestRetainOverriddenLegacySourcesAfterRestart(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
+	legacy := makeLegacy(t, root, "")
+	config := filepath.Join(root, "legacy.yaml")
+	if err := os.WriteFile(config, []byte("paths:\n  database: legacy.db\n  new_download: original\n  ehviewer_database: original.db\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gallery := filepath.Join(root, "original", "2-unindexed")
+	if err := os.MkdirAll(gallery, 0700); err != nil {
+		t.Fatal(err)
+	}
+	s := desktop(t, root)
+	req, err := s.Preview(config)
+	if err != nil || req.LegacyDatabase != legacy {
+		t.Fatalf("预览：%+v %v", req, err)
+	}
+	req.Paths.Database = filepath.Join(root, "work.db")
+	req.Paths.Download = filepath.Join(root, "new")
+	req.Paths.Export = filepath.Join(root, "new.db")
+	if _, err := s.Configure(req); err != nil {
+		t.Fatal(err)
+	}
+	s = desktop(t, root)
+	if _, err := s.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	p := s.Settings()
+	for _, path := range []string{gallery, filepath.Join(root, "original.db")} {
+		p.Kavita = path
+		if _, err := s.Configure(library.Setup{Mode: "save", Paths: p}); err == nil {
+			t.Errorf("导入时改选的旧源在重启后未保护：%s", path)
+		}
+	}
+}

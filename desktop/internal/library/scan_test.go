@@ -229,7 +229,11 @@ func TestFailedScanNeverPrunesOrReportsUncommittedSuccess(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "目录别名指向书库":
-				if err := os.Symlink(p.Kavita, filepath.Join(p.Download, "2-别名")); err != nil {
+				gallery := filepath.Join(root, "gallery")
+				if err := os.Mkdir(gallery, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(gallery, filepath.Join(p.Download, "2-别名")); err != nil {
 					t.Skip(err)
 				}
 			case "重复 GID":
@@ -240,6 +244,14 @@ func TestFailedScanNeverPrunesOrReportsUncommittedSuccess(t *testing.T) {
 			s := scanLibrary(t, p)
 			seedScanRows(t, s, `INSERT INTO manga(gid,title,status,source_path,created_at,updated_at)
     VALUES ('ehv:3','已保存','pending',?,'2026-01-01','2026-01-01')`, filepath.Join(root, "gone"))
+			if cause == "目录别名指向书库" {
+				if err := os.Rename(p.Kavita, p.Kavita+"-original"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(root, "gallery"), p.Kavita); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if cause == "提交失败" {
 				seedScanRows(t, s, `CREATE TABLE deferred_check(gid TEXT REFERENCES manga(gid) DEFERRABLE INITIALLY DEFERRED);
      CREATE TRIGGER reject_insert AFTER INSERT ON manga BEGIN INSERT INTO deferred_check VALUES ('missing'); END`)

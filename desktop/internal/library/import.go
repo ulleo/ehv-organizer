@@ -27,9 +27,10 @@ func (s *Service) importCopy(req Setup, p *Paths) error {
 		if source == "" {
 			source = legacy.LegacyDatabase
 		}
-		if err := isolate([]string{p.Database, backup, p.Kavita, s.settingsFile}, legacy.Paths.Download, legacy.Paths.Export, req.LegacyConfig); err != nil {
+		if err := s.checkDownloads(*p, legacy.Paths.Download, legacy.Paths.Export, req.LegacyConfig); err != nil {
 			return err
 		}
+		s.remember(legacy.Paths.Download, legacy.Paths.Export)
 	}
 	if source == "" {
 		return errors.New("请选择旧版整理库文件。")

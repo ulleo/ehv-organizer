@@ -22,7 +22,30 @@ func (s *Service) checkKnownSources(p Paths) error {
 		return errors.New("备份只能只读打开，请导入到新的工作库文件。")
 	}
 	sources := slices.Collect(maps.Keys(s.sources))
-	return isolate([]string{p.Database, p.Database + ".backup", s.settingsFile, p.Kavita}, append(sources, p.Download, p.Export)...)
+	return s.checkDownloads(p, p.Download, append(sources, p.Export)...)
+}
+
+// A gallery link may leave the download tree before its first scan.
+func (s *Service) checkDownloads(p Paths, download string, sources ...string) error {
+	var aliases []string
+	if download != "" {
+		entries, err := os.ReadDir(download)
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		for _, entry := range entries {
+			if entry.Type()&os.ModeSymlink != 0 {
+				aliases = append(aliases, filepath.Join(download, entry.Name()))
+			}
+		}
+	}
+	outputs := []string{p.Database, p.Database + ".backup", s.settingsFile, p.Kavita}
+	sources = append(sources, download)
+	if err := isolate(outputs, append(sources, aliases...)...); err != nil {
+		return err
+	}
+	s.remember(aliases...)
+	return nil
 }
 
 func (s *Service) Settings() Paths {
