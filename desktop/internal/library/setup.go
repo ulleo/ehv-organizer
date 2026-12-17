@@ -56,6 +56,11 @@ func (s *Service) Configure(req Setup) (*Page, error) {
 		if err := s.importCopy(req, &p); err != nil {
 			return nil, err
 		}
+		// A bare legacy copy has no known previous library. Keep its
+		// imported status until a scan or explicit settings change.
+		if req.LegacyConfig == "" {
+			saved = p
+		}
 	case "open":
 		if saved.Database == p.Database {
 			if p == (Paths{Database: p.Database}) {
@@ -72,7 +77,7 @@ func (s *Service) Configure(req Setup) (*Page, error) {
 	default:
 		return nil, errors.New("请选择工作库操作。")
 	}
-	return s.activate(p, true, expected)
+	return s.activate(p, &saved, expected)
 }
 
 func createDatabase(p Paths) error {
@@ -96,7 +101,7 @@ func createDatabase(p Paths) error {
 	return err
 }
 
-func (s *Service) activate(p Paths, save bool, expected os.FileInfo) (*Page, error) {
+func (s *Service) activate(p Paths, previous *Paths, expected os.FileInfo) (*Page, error) {
 	file, err := s.checkWorking(p)
 	if err != nil {
 		return nil, err
@@ -108,9 +113,18 @@ func (s *Service) activate(p Paths, save bool, expected os.FileInfo) (*Page, err
 	if err != nil {
 		return nil, err
 	}
+	if previous != nil && page.Stats.Packed != 0 && (p.Database != previous.Database || p.Kavita != previous.Kavita) && archiveRootAvailable(p.Kavita) {
+		if err := verifyLibrarySwitch(p); err != nil {
+			return nil, err
+		}
+		page, err = readPage(p.Database, 1)
+		if err != nil {
+			return nil, err
+		}
+	}
 	s.rememberDownloads(p.Download)
 	s.remember(p.Download, p.Export)
-	if save {
+	if previous != nil {
 		if err := s.saveProfile(s.settingsFile, p); err != nil {
 			return nil, err
 		}
