@@ -89,3 +89,15 @@ export function saveManga(gid: string, edit: MangaEdit): Promise<Detail> {
 export function packManga(gid: string): Promise<{ path: string; pages: number; skipped: string[] }> {
   return Call.ByName(service + '.Pack', gid)
 }
+
+export function organize(gid: string): Promise<void> {
+  return Call.ByName(service + '.Organize', gid)
+}
+
+export function moveToTag(gid: string, { namespace, name }: TagKey): Promise<void> {
+  return Call.ByName(service + '.MoveToTag', gid, { namespace, name })
+}
+
+export function moveToFolder(gid: string, folder: string): Promise<void> {
+  return Call.ByName(service + '.MoveManga', gid, { target_folder: folder })
+}

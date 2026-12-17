@@ -20,6 +20,9 @@ const { progress, error, running } = useTasks()!
         <p v-if="progress.phase === 'fetching_tags'" class="text-teal-800">
           拉取标签 {{ progress.result.total }} 本 · 成功 {{ progress.result.fetched }} · 跳过 {{ progress.result.skipped }}
         </p>
+        <p v-else-if="progress.phase === 'organizing'" class="text-teal-800">
+          整理 {{ progress.result.total }} 本 · 成功 {{ progress.result.success }} · 失败 {{ progress.result.failed }}
+        </p>
         <p v-else class="text-teal-800">
           扫描 {{ progress.result.total }} 本 · 新增 {{ progress.result.new }} · 更新 {{ progress.result.updated }}
           · 清理 {{ progress.result.removed }} · 待重打 {{ progress.result.stale_packed }} · 恢复已入库 {{ progress.result.restored_packed }}
