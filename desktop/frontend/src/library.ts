@@ -73,6 +73,19 @@ export function loadTree(): Promise<TreeNode[]> {
 export type Editable = Pick<Detail, 'is_special' | 'title' | 'title_japanese' | 'final_title' | 'sub_title' | 'language' | 'category' | 'notes' | 'status'>
 
 export type TagKey = Pick<Tag, 'namespace' | 'name'>
+export interface TagSuggestion extends TagKey {
+  display_name: string | null
+  usage: number
+}
+
+export function tagNamespaces(): Promise<string[]> {
+  return Call.ByName(service + '.TagNamespaces')
+}
+
+export function searchTags(query: string, namespace: string): Promise<TagSuggestion[]> {
+  return Call.ByName(service + '.SearchTags', query, namespace, 20)
+}
+
 export interface MangaEdit extends Partial<Editable> {
   tags?: TagKey[]
   original_tags?: TagKey[]

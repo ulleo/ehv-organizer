@@ -1,5 +1,5 @@
 import { computed, inject, onUnmounted, provide, ref, type InjectionKey } from 'vue'
-import { getDetail, saveManga, setTagManual, type Detail, type Editable, type MangaEdit, type Tag } from './library'
+import { getDetail, saveManga, setTagManual, type Detail, type Editable, type MangaEdit, type Tag, type TagSuggestion } from './library'
 
 const keys = ['is_special', 'title', 'title_japanese', 'final_title', 'sub_title', 'category', 'language', 'notes', 'status'] as const
 
@@ -106,8 +106,11 @@ function createEditor(gid: string, changed: () => void) {
     feedback.value = ''
   }
 
-  function addTag() {
-    const tag = { namespace: namespace.value.trim(), name: name.value.trim(), id: 0, display_name: '', origin: 'manual' }
+  function addTag(choice?: TagSuggestion) {
+    const tag = {
+      namespace: choice?.namespace ?? namespace.value.trim(), name: choice?.name ?? name.value.trim(),
+      id: 0, display_name: choice?.display_name ?? '', origin: 'manual',
+    }
     if (!tag.namespace || !tag.name) {
       feedback.value = '请输入标签命名空间和名称。'
       return
@@ -117,6 +120,7 @@ function createEditor(gid: string, changed: () => void) {
       return
     }
     editTag(tag, false)
+    namespace.value = tag.namespace
     name.value = ''
   }
 

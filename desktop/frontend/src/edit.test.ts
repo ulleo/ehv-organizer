@@ -4,7 +4,7 @@ import * as library from './library'
 import LibraryBrowser from './LibraryBrowser.vue'
 
 vi.mock('./library', () => ({
-  searchManga: vi.fn(), getDetail: vi.fn(), loadTree: vi.fn(),
+  searchManga: vi.fn(), tagNamespaces: vi.fn(), searchTags: vi.fn(), getDetail: vi.fn(), loadTree: vi.fn(),
   saveManga: vi.fn(), setTagManual: vi.fn(), packManga: vi.fn(),
 }))
 
@@ -257,4 +257,107 @@ test('单本重打失败刷新详情和列表，保留未提交修改，重试�
   expect(view.get('aside').text()).not.toContain('旧件归属冲突')
   expect(value(view, '整理状态').element.value).toBe('packed')
   expect(value(view, '备注').element.value).toBe('未提交')
+})
+
+const suggestion = { namespace: 'artist', name: 'homura', display_name: '![](https://example.invalid/icon)小暑', usage: 2 }
+
+test('标签联想按译名选择并显示原名、使用数，保存后合并网站标签和未提交备注', async ({ onTestFinished }) => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  onTestFinished(() => { vi.useRealTimers() })
+  const view = await open()
+  const name = value(view, '标签名称')
+  vi.mocked(library.searchTags).mockResolvedValueOnce([suggestion])
+  await name.trigger('focus')
+  await name.setValue('小暑')
+  await vi.advanceTimersByTimeAsync(250)
+  const choice = view.get('[role="option"]')
+  expect(choice.text()).toContain('artist: 小暑 (homura)')
+  expect(choice.text()).toContain('2 本')
+  expect(choice.text()).not.toContain('https://')
+  expect(choice.find('img').exists()).toBe(false)
+  await choice.trigger('click')
+  expect(name.element.value).toBe('')
+  expect(value(view, '命名空间').element.value).toBe('artist')
+  expect(view.text()).toContain('artist:homura')
+  await addTag(view, ' homura ')
+  expect(view.text()).toContain('标签已存在')
+  await value(view, '备注').setValue('待保存')
+  vi.mocked(library.getDetail).mockResolvedValueOnce({ ...book, tags: [automatic] })
+  await view.vm.refresh()
+  expect(view.text()).toContain('artist:自动')
+  expect(view.text()).toContain('artist:homura')
+  vi.mocked(library.saveManga).mockImplementationOnce(async (_gid, patch) => ({
+    ...book, notes: patch.notes ?? '', tags: (patch.tags ?? []).map(t => t.name === automatic.name
+      ? automatic : { ...manual, ...t, display_name: suggestion.display_name }),
+  }))
+  await click(view, '保存修改')
+  expect(view.get('[aria-label="标为手动 artist:自动"]').text()).toBe('自动')
+  expect(view.get('[aria-label="取消手动 artist:homura"]').text()).toBe('手动')
+  expect(value(view, '备注').element.value).toBe('待保存')
+  expect(view.text()).not.toContain('有未保存修改')
+  view.unmount()
+})
+
+test('标签联想筛选库内自定义命名空间，忽略旧查询，键盘可选择原名或继续手动添加', async ({ onTestFinished }) => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  onTestFinished(() => { vi.useRealTimers() })
+  const view = await open()
+  const name = value(view, '标签名称')
+  const namespace = value(view, '命名空间')
+  const late = deferred<library.TagSuggestion[]>()
+  const custom = [
+    { name: 'home', display_name: 'home', namespace: 'custom', usage: 0 },
+    { name: 'homeland', display_name: null, namespace: 'custom', usage: 0 },
+  ]
+  vi.mocked(library.tagNamespaces).mockResolvedValue(['custom'])
+  vi.mocked(library.searchTags).mockImplementation(async (q, ns) =>
+    !ns ? late.promise : q === 'hom' && ns === 'custom' ? custom : [])
+  await name.trigger('focus')
+  await name.setValue(' hom ')
+  await vi.advanceTimersByTimeAsync(250)
+  await name.trigger('blur')
+  await namespace.trigger('focus')
+  await flushPromises()
+  expect(view.find('datalist option[value="custom"]').exists()).toBe(true)
+  await namespace.setValue('custom')
+  await name.trigger('focus')
+  await vi.advanceTimersByTimeAsync(250)
+  late.resolve([suggestion])
+  await flushPromises()
+  const options = () => view.findAll('[role="option"]').map(o => o.text())
+  expect(options()).toEqual(['home', 'homeland', '＋ 添加新标签 “hom”'])
+  await name.trigger('keydown', { key: 'ArrowDown' })
+  await name.trigger('keydown', { key: 'Enter' })
+  expect(view.text()).toContain('custom:homeland')
+  expect(options()).toEqual([])
+  await name.setValue('hom')
+  await vi.advanceTimersByTimeAsync(250)
+  await name.trigger('keydown', { key: 'ArrowDown' })
+  await name.trigger('keydown', { key: 'ArrowDown' })
+  await name.trigger('keydown', { key: 'Enter' })
+  expect(view.find('[aria-label="移除 custom:hom"]').exists()).toBe(true)
+  view.unmount()
+})
+
+test('标签联想在查询中按 Escape 后保持关闭，搜索失败仍可提交手动名称', async ({ onTestFinished }) => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  onTestFinished(() => { vi.useRealTimers() })
+  const view = await open()
+  const name = value(view, '标签名称')
+  const late = deferred<library.TagSuggestion[]>()
+  vi.mocked(library.searchTags).mockReturnValueOnce(late.promise).mockRejectedValueOnce(new Error('无法联想'))
+  await name.trigger('focus')
+  await name.setValue('hom')
+  await vi.advanceTimersByTimeAsync(250)
+  await name.trigger('keydown', { key: 'Escape' })
+  late.resolve([suggestion])
+  await flushPromises()
+  expect(view.find('[role="listbox"]').exists()).toBe(false)
+  expect(name.element.value).toBe('hom')
+  await value(view, '命名空间').setValue('artist')
+  await name.setValue('本地名称')
+  await vi.advanceTimersByTimeAsync(250)
+  await view.get('aside form').trigger('submit')
+  expect(view.text()).toContain('artist:本地名称')
+  view.unmount()
 })
