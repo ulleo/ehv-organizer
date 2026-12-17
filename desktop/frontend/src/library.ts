@@ -12,6 +12,7 @@ export interface Manga {
 }
 
 export interface Page {
+  stats: Record<Manga['status'] | 'total', number>
   name: string
   total: number
   page: number
@@ -25,6 +26,45 @@ export function openLibrary(): Promise<Page | null> {
   return Call.ByName(service + '.Open')
 }
 
-export function listManga(page: number): Promise<Page> {
-  return Call.ByName(service + '.List', page)
+export function searchManga(page: number, title: string, status: string): Promise<Page> {
+  return Call.ByName(service + '.Search', page, title, status)
+}
+
+export interface Tag {
+  id: number
+  namespace: string
+  name: string
+  display_name: string
+  origin: string
+}
+
+export interface Detail extends Manga {
+  title_japanese: string
+  sub_title: string
+  target_folder: string
+  notes: string
+  source_path: string
+  source_exists: boolean
+  packed_path: string
+  is_special: boolean
+  tags: Tag[]
+  series: { id: number; name: string; chapter: string }[]
+}
+
+export function getDetail(gid: string): Promise<Detail> {
+  return Call.ByName(service + '.Detail', gid)
+}
+
+export interface TreeNode {
+  name: string
+  status: Manga['status'] | ''
+  series_id?: number
+  gid?: string
+  ambiguous?: boolean
+  is_special?: boolean
+  children?: TreeNode[]
+}
+
+export function loadTree(): Promise<TreeNode[]> {
+  return Call.ByName(service + '.Tree')
 }

@@ -1,0 +1,46 @@
+<script setup lang="ts">
+import { onMounted, ref } from 'vue'
+import { loadTree, type TreeNode } from './library'
+import MangaDetail from './MangaDetail.vue'
+import TreeBranch from './TreeBranch.vue'
+import { states } from './status'
+
+const roots = ref<TreeNode[]>()
+const selected = ref<TreeNode>()
+const error = ref('')
+
+async function load() {
+  error.value = ''
+  try {
+    roots.value = await loadTree()
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : '无法加载目录树。'
+  }
+}
+
+onMounted(load)
+</script>
+
+<template>
+  <nav aria-label="漫画目录树" class="min-w-0 flex-1 overflow-auto rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+    <p v-if="error" role="alert" class="text-sm text-rose-800">{{ error }} <button class="secondary" @click="load">重试</button></p>
+    <p v-else-if="!roots" role="status" class="text-sm text-slate-600">正在读取目录…</p>
+    <ul v-else>
+      <TreeBranch v-for="(node, index) in roots" :key="index" :node="node" :selected="selected" @select="selected = $event" />
+    </ul>
+  </nav>
+  <MangaDetail v-if="selected?.gid" :key="selected.gid" class="w-[52%]" :gid="selected.gid" @close="selected = undefined" />
+  <section v-else class="w-[52%] overflow-auto rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+    <template v-if="selected">
+      <span class="text-sm text-slate-600">{{ selected.series_id ? '系列' : '目录' }}</span>
+      <h2 class="mt-2 text-xl font-semibold wrap-anywhere">{{ selected.name === '_unknown' ? '未分组' : selected.name }}</h2>
+      <p class="mt-3 flex items-center gap-3 text-sm text-slate-600">
+        {{ selected.children?.length ? selected.children.length + ' 项' : '暂无成员' }}
+        <span v-if="selected.status" class="rounded-md px-2 py-1 text-xs" :class="states[selected.status]?.color">
+          {{ states[selected.status]?.label }}
+        </span>
+      </p>
+    </template>
+    <p v-else class="mt-20 text-center text-sm text-slate-500">在左侧选择目录或漫画，查看详情</p>
+  </section>
+</template>

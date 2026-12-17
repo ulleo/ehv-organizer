@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "build:desktop": "vue-tsc --noEmit -p desktop/frontend && vite build desktop/frontend"
+    "build:desktop": "vue-tsc --noEmit -p desktop/frontend && vite build desktop/frontend",
+    "test:desktop": "vitest run --root desktop/frontend --environment jsdom"
   },
   "dependencies": {
     "@tailwindcss/postcss": "^4.3.3",
@@ -21,9 +22,12 @@
   "devDependencies": {
     "@tailwindcss/vite": "^4.0.0",
     "@vitejs/plugin-vue": "^5.2.4",
+    "@vue/test-utils": "^2.6.0",
+    "jsdom": "^26.1.0",
     "tailwindcss": "^4.3.3",
     "typescript": "^5.9.3",
     "vite": "^5.4.0",
+    "vitest": "^3.2.7",
     "vue-tsc": "^3.4.3"
   }
 }

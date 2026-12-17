@@ -1,0 +1,96 @@
+<script setup lang="ts">
+import { ref } from 'vue'
+import { searchManga, type Page } from './library'
+import { states } from './status'
+import MangaTree from './MangaTree.vue'
+import MangaDetail from './MangaDetail.vue'
+import MangaList from './MangaList.vue'
+
+const props = defineProps<{ initial: Page }>()
+const page = ref(props.initial)
+const status = ref<keyof typeof states | ''>('')
+const title = ref('')
+const appliedTitle = ref('')
+const tree = ref(false)
+const selected = ref('')
+const busy = ref(false)
+const error = ref('')
+const counters = {
+  total: { label: '全部漫画', color: 'text-slate-800' },
+  ...states,
+}
+let request = 0
+
+async function search(number = 1, keyword = title.value) {
+  const current = ++request
+  busy.value = true
+  error.value = ''
+  try {
+    const result = await searchManga(number, keyword, status.value)
+    if (current !== request) return
+    selected.value = ''
+    page.value = result
+    appliedTitle.value = keyword
+  } catch (cause) {
+    if (current === request) error.value = cause instanceof Error ? cause.message : '无法搜索，请重试。'
+  } finally {
+    if (current === request) busy.value = false
+  }
+}
+
+function filter(key: keyof typeof counters) {
+  tree.value = false
+  status.value = key === 'total' ? '' : key
+  search()
+}
+</script>
+
+<template>
+  <section class="flex min-h-0 flex-1 flex-col gap-4 px-6 py-5">
+    <nav aria-label="仪表盘" class="grid grid-cols-5 gap-3">
+      <button v-for="(item, key) in counters" :key="key" type="button"
+              class="counter" :aria-pressed="!tree && key === (status || 'total')" @click="filter(key)">
+        <span>{{ item.label }}</span>
+        <strong class="text-xl tabular-nums" :class="item.color">{{ page.stats[key] }}</strong>
+      </button>
+    </nav>
+    <div class="flex items-center gap-3">
+      <nav aria-label="浏览方式" class="flex rounded-lg border border-slate-200 bg-white">
+        <button :class="{ primary: !tree }" :aria-pressed="!tree" @click="tree = false">漫画列表</button>
+        <button :class="{ primary: tree }" :aria-pressed="tree" @click="tree = true; selected = ''">目录树</button>
+      </nav>
+      <span v-if="!tree" class="text-sm text-slate-600" aria-live="polite">共 {{ page.total }} 本</span>
+      <form v-if="!tree" role="search" class="ml-auto flex items-center gap-2" @submit.prevent="search()">
+        <button v-if="title || status || appliedTitle" type="button" class="text-teal-800" @click="title = ''; filter('total')">清除筛选</button>
+        <input v-model="title" type="search" aria-label="搜索标题" placeholder="原标题或整理后标题"
+               class="w-56 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:outline-teal-700">
+        <button class="primary" type="submit">搜索</button>
+      </form>
+    </div>
+    <div v-if="tree" class="flex min-h-0 flex-1 gap-4">
+      <MangaTree />
+    </div>
+    <p v-else-if="error" role="alert" class="text-sm text-rose-800">{{ error }}</p>
+    <div v-else class="flex min-h-0 flex-1 gap-4">
+      <MangaList :key="page.page" :data="page" :busy="busy" :selected="selected"
+                 @change-page="search($event, appliedTitle)" @select="selected = $event" />
+      <MangaDetail v-if="selected" :key="selected" :gid="selected" class="w-[42%]" @close="selected = ''" />
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.counter {
+  justify-content: space-between;
+  padding-block: 0.75rem;
+  background-color: white;
+  border: 1px solid var(--color-slate-200);
+}
+.counter[aria-pressed="true"], .counter:hover {
+  border-color: var(--color-teal-600);
+  background-color: var(--color-teal-50);
+}
+.counter strong {
+  background: transparent;
+}
+</style>

@@ -8,6 +8,7 @@
 
 ```sh
 npm ci
+npm run test:desktop
 npm run build:desktop
 cd desktop
 go test ./...
