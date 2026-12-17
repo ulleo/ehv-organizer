@@ -4,7 +4,10 @@ import type { TreeNode } from './library'
 import DirectorySeries from './DirectorySeries.vue'
 import SeriesDetection from './SeriesDetection.vue'
 import FetchTagsButton from './FetchTagsButton.vue'
+import { startOrganize } from './taskApi'
+import { useTasks } from './tasks'
 
+const tasks = useTasks()
 const props = defineProps<{ node: TreeNode }>()
 const selected = ref<string[]>([])
 
@@ -19,6 +22,11 @@ const works = computed(() => {
   }
   return result
 })
+function organize() {
+  const gids = selected.value.length ? [...selected.value] : [...works.value.keys()]
+  tasks?.start(() => startOrganize(gids))
+}
+
 watch(works, current => { selected.value = selected.value.filter(gid => current.has(gid)) })
 </script>
 
@@ -27,6 +35,9 @@ watch(works, current => { selected.value = selected.value.filter(gid => current.
     <FetchTagsButton :gids="[...works.keys()]" :disabled="!works.size" class="mb-3">刷新目录标签</FetchTagsButton>
     <div class="flex flex-wrap items-center gap-2">
       <span class="mr-auto text-slate-600">已选 {{ selected.length }} 本</span>
+      <button v-if="tasks" class="secondary" :disabled="!works.size || tasks.running.value" @click="organize">
+        {{ selected.length ? '整理所选' : '整理目录' }}
+      </button>
       <SeriesDetection :gids="selected.length ? selected : [...works.keys()]" :selected="!!selected.length" @done="selected = []" />
       <button v-if="works.size" class="text-teal-800" @click="selected = selected.length ? [] : [...works.keys()]">
         {{ selected.length ? '清除选择' : '全选' }}

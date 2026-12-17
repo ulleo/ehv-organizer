@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
-import { loadTree, type TreeNode } from './library'
+import { computed, onMounted, ref } from 'vue'
+import { loadTree, moveToFolder, type TreeNode } from './library'
 import SeriesPanel from './SeriesPanel.vue'
 import DirectoryPanel from './DirectoryPanel.vue'
 import MangaDetail from './MangaDetail.vue'
 import TreeBranch from './TreeBranch.vue'
 import { useLibraryViews } from './editor'
+import { useTasks } from './tasks'
 import { states } from './status'
 
 const roots = ref<TreeNode[]>()
@@ -37,7 +38,43 @@ async function load() {
   }
 }
 
-const { writable, registerTree } = useLibraryViews()
+const { writable, registerTree, refresh } = useLibraryViews()
+const tasks = useTasks()
+const moving = ref(false)
+const moveError = ref('')
+const movable = computed(() => writable && !moving.value && !tasks?.running.value)
+let dragging: string | undefined
+
+function beginDrag(event: DragEvent) {
+  if (!movable.value) return
+  dragging = (event.target as Element).closest('button')?.dataset.gid
+  if (dragging && event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('application/x-ehv-gid', dragging)
+  }
+}
+
+function destination(event: DragEvent) {
+  if (movable.value && dragging) return (event.target as Element).closest('button')?.dataset.folder
+}
+
+async function drop(event: DragEvent) {
+  const folder = destination(event)
+  const gid = dragging
+  dragging = undefined
+  if (!folder || !gid) return
+  moving.value = true
+  moveError.value = ''
+  try {
+    await moveToFolder(gid, folder)
+    await refresh()
+  } catch (cause) {
+    moveError.value = cause instanceof Error ? cause.message : '移动失败，请重试。'
+  } finally {
+    moving.value = false
+  }
+}
+
 registerTree(load)
 onMounted(load)
 </script>
@@ -46,8 +83,10 @@ onMounted(load)
   <nav aria-label="漫画目录树" class="min-w-0 flex-1 overflow-auto rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
     <p v-if="error" role="alert" class="text-sm text-rose-800">{{ error }} <button class="secondary" @click="load">重试</button></p>
     <p v-else-if="!roots" role="status" class="text-sm text-slate-600">正在读取目录…</p>
-    <ul v-else>
-      <TreeBranch v-for="(node, index) in roots" :key="index" :node="node" :selected="selected" @select="selected = $event" />
+    <p v-if="moveError" role="alert" class="text-sm text-rose-800">{{ moveError }}</p>
+    <ul v-if="roots && !error" @dragstart="beginDrag" @dragend="dragging = undefined"
+        @dragover="destination($event) && $event.preventDefault()" @drop.prevent="drop">
+      <TreeBranch v-for="(node, index) in roots" :key="index" :movable="movable" :node="node" :selected="selected" @select="selected = $event" />
     </ul>
   </nav>
   <MangaDetail v-if="selected?.gid" :key="selected.gid" class="w-[52%]" :gid="selected.gid" @close="selected = undefined" />

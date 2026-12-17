@@ -3,6 +3,7 @@ import { onMounted } from 'vue'
 import { useLibraryViews } from './editor'
 import SeriesMembership from './SeriesMembership.vue'
 import TagEditor from './TagEditor.vue'
+import OrganizeManga from './OrganizeManga.vue'
 import PackButton from './PackButton.vue'
 import FetchTagsButton from './FetchTagsButton.vue'
 import { states } from './status'
@@ -41,6 +42,7 @@ onMounted(load)
         <p v-if="!item.source_exists">源目录不存在或无法访问</p>
         <p v-if="!item.has_token">缺少 EhViewer 元数据</p>
       </div>
+      <OrganizeManga v-if="writable" :item="item" :saving="saving" />
       <div v-if="writable" class="mt-4 grid grid-cols-2 gap-x-3 gap-y-2 text-xs text-slate-600">
         <label v-for="(label, key) in fields" :key="key" :class="{ 'col-span-2': key !== 'category' && key !== 'language' }">
           {{ label }}
@@ -90,7 +92,7 @@ onMounted(load)
       <TagEditor v-if="writable" :session="session" />
       <dl class="border-t border-slate-100 pt-4">
         <dt>源目录</dt><dd>{{ item.source_path || '未记录' }}</dd>
-        <dt>目标分组</dt><dd>{{ item.target_folder && item.target_folder !== '_unknown' ? item.target_folder : '未分组' }}</dd>
+        <template v-if="!writable"><dt>目标分组</dt><dd>{{ item.target_folder && item.target_folder !== '_unknown' ? item.target_folder : '未分组' }}</dd></template>
         <dt>入库路径</dt>
         <dd>
           <p v-if="item.packed_path && item.status !== 'packed'" class="text-amber-800">上次打包位置，待重打</p>
