@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"os"
 	"slices"
@@ -57,17 +58,42 @@ func (l *Library) Verify(b Book) error {
 	if !payload {
 		return errors.New("CBZ 缺少元数据以外的内容")
 	}
-	r, err := metadata.Open()
-	if err != nil {
+	if metadata.UncompressedSize64 != uint64(len(b.ComicInfo)) {
+		return errors.New("ComicInfo 与当前数据库不一致")
+	}
+	var data bytes.Buffer
+	if err := CopyVerifiedEntry(&data, metadata); err != nil {
 		return fmt.Errorf("CBZ 元数据无法读取：%w", err)
+	}
+	if !bytes.Equal(data.Bytes(), b.ComicInfo) {
+		return errors.New("ComicInfo 与当前数据库不一致")
+	}
+	return nil
+}
+
+// CopyVerifiedEntry verifies the unpacked bytes as they are written.
+// archive/zip treats a zero CRC as unspecified in ZIPs without a
+// data descriptor, including Python's output.
+func CopyVerifiedEntry(dst io.Writer, entry *zip.File) error {
+	r, err := entry.Open()
+	if err != nil {
+		return fmt.Errorf("无法打开 CBZ 条目 %s：%w", entry.Name, err)
 	}
 	defer r.Close()
-	data, err := io.ReadAll(io.LimitReader(r, int64(len(b.ComicInfo))+1))
-	if err != nil {
-		return fmt.Errorf("CBZ 元数据无法读取：%w", err)
+	if entry.CRC32 == 0 {
+		h := crc32.NewIEEE()
+		_, err = io.Copy(io.MultiWriter(dst, h), r)
+		if err == nil && h.Sum32() != 0 {
+			err = zip.ErrChecksum
+		}
+	} else {
+		_, err = io.Copy(dst, r)
 	}
-	if !bytes.Equal(data, b.ComicInfo) {
-		return errors.New("ComicInfo 与当前数据库不一致")
+	if errors.Is(err, zip.ErrChecksum) {
+		return fmt.Errorf("CBZ 条目 %s 的 CRC 校验失败：%w", entry.Name, err)
+	}
+	if err != nil {
+		return fmt.Errorf("CBZ 条目 %s 读写失败：%w", entry.Name, err)
 	}
 	return nil
 }

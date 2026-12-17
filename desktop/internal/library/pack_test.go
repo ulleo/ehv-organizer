@@ -45,7 +45,7 @@ func editPack(t *testing.T, s *library.Service, query string, args ...any) {
 func TestPackDownloadAndReopen(t *testing.T) {
 	s, p := packSetup(t)
 	r, err := s.Pack("ehv:42")
-	if err != nil || r.Path != "Artist/Book.cbz" || r.Pages != 3 || len(r.Skipped) != 2 {
+	if err != nil || r.Rebuild || r.Path != "Artist/Book.cbz" || r.Pages != 3 || len(r.Skipped) != 2 {
 		t.Fatalf("单本打包 %v %v", r, err)
 	}
 	z, err := zip.OpenReader(filepath.Join(p.Kavita, r.Path))
@@ -269,7 +269,13 @@ func TestPackSidecarCannotReplaceOnlyPages(t *testing.T) {
 	s, p := packSetup(t)
 	old := priorCBZ(t, p.Kavita, ordinary, "ehv:42")
 	editPack(t, s, "UPDATE manga SET source_path=?", src)
-	s.Pack("ehv:42")
+	result, err := s.Pack("ehv:42")
+	if err != nil || !result.Rebuild || result.Path != ordinary || result.Pages != 1 || !strings.Contains(strings.Join(result.Skipped, " "), "已沿用旧 CBZ") {
+		t.Fatalf("只剩附属文件应提示已沿用旧包 %v %v", result, err)
+	}
+	if string(readBytes(t, filepath.Join(src, "notes.txt"))) != "text" {
+		t.Fatal("源文件被修改")
+	}
 	z, err := zip.OpenReader(filepath.Join(p.Kavita, ordinary))
 	if err != nil {
 		t.Fatal(err)
