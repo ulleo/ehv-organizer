@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"slices"
 
-	"github.com/ulleo/ehv-organizer/desktop/internal/cbz"
 	"github.com/ulleo/ehv-organizer/desktop/internal/tasks"
 )
 
@@ -100,12 +99,9 @@ func saveGallery(db *sql.DB, gid string, page webGallery) error {
 	if err != nil {
 		return err
 	}
-	var before cbz.Book
-	if d.Status == "packed" {
-		before, err = cbz.Load(tx, gid)
-		if err != nil {
-			return err
-		}
+	before, err := d.packedBook(tx)
+	if err != nil {
+		return err
 	}
 	var edit MangaEdit
 	if page.title != "" {

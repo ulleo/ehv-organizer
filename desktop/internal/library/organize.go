@@ -6,15 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
-	"github.com/ulleo/ehv-organizer/desktop/internal/cbz"
 	"github.com/ulleo/ehv-organizer/desktop/internal/tasks"
 )
 
 var (
-	leadingGroups  = regexp.MustCompile(`^(?:(?:\[[^]]*\]|\([^)]*\)) *)+`)
-	trailingGroups = regexp.MustCompile(`(?: *\[[^]]*\])+$`)
+	folderNamespaces = []string{"artist", "group", "cosplayer"}
+	leadingGroups    = regexp.MustCompile(`^(?:(?:\[[^]]*\]|\([^)]*\)) *)+`)
+	trailingGroups   = regexp.MustCompile(`(?: *\[[^]]*\])+$`)
 )
 
 func cleanTitle(d *Detail) string {
@@ -36,8 +37,7 @@ func suggestedFolder(d *Detail) string {
 	byNamespace := map[string][]Tag{}
 	count := 0
 	for _, t := range d.Tags {
-		switch t.Namespace {
-		case "artist", "group", "cosplayer":
+		if slices.Contains(folderNamespaces, t.Namespace) {
 			byNamespace[t.Namespace] = append(byNamespace[t.Namespace], t)
 			count++
 		}
@@ -50,7 +50,7 @@ func suggestedFolder(d *Detail) string {
 			return "多作者"
 		}
 	}
-	for _, namespace := range []string{"artist", "group", "cosplayer"} {
+	for _, namespace := range folderNamespaces {
 		if tags := byNamespace[namespace]; len(tags) > 0 {
 			return tagFolder(tags[0])
 		}
@@ -80,8 +80,7 @@ func (s *Service) MoveToTag(gid string, key TagKey) error {
 		if err != nil {
 			return err
 		}
-		switch key.Namespace {
-		case "artist", "group", "cosplayer":
+		if slices.Contains(folderNamespaces, key.Namespace) {
 			for _, tag := range d.Tags {
 				if tag.Namespace == key.Namespace && tag.Name == key.Name {
 					return (MangaMove{TargetFolder: new(tagFolder(tag))}).apply(tx, d, false)
@@ -110,13 +109,9 @@ func (s *Service) MoveManga(gid string, move MangaMove) error {
 }
 
 func (m MangaMove) apply(tx *sql.Tx, d *Detail, automatic bool) error {
-	var before cbz.Book
-	var err error
-	if d.Status == "packed" {
-		before, err = cbz.Load(tx, d.GID)
-		if err != nil {
-			return err
-		}
+	before, err := d.packedBook(tx)
+	if err != nil {
+		return err
 	}
 	edit := MangaEdit{Category: m.Category}
 	if automatic {
