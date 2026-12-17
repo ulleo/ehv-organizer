@@ -1,0 +1,20 @@
+@import "tailwindcss" source("./");
+
+body {
+  font-family: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: var(--color-slate-800);
+  background: #f6f8fa;
+}
+
+button {
+  @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors
+    cursor-pointer disabled:cursor-default disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700;
+}
+
+button.primary {
+  @apply bg-teal-700 text-white shadow-sm enabled:hover:bg-teal-800;
+}
+
+button.secondary {
+  @apply border border-slate-200 bg-white enabled:hover:bg-slate-50;
+}
