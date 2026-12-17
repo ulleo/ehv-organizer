@@ -13,6 +13,7 @@ import (
 
 // Nil means omitted. Empty optional text clears the stored value.
 type MangaEdit struct {
+	IsSpecial     *bool    `json:"is_special"`
 	URL           *string  `json:"url"`
 	OriginalTags  []TagKey `json:"original_tags"`
 	Tags          []TagKey `json:"tags"`
@@ -73,6 +74,13 @@ func (e MangaEdit) apply(tx *sql.Tx, d *Detail) error {
 		} else {
 			args = append(args, *value)
 		}
+	}
+	if e.IsSpecial != nil && *e.IsSpecial != d.IsSpecial {
+		if *e.IsSpecial && len(d.Series) == 0 {
+			return errors.New("只有系列成员才能标记特典。")
+		}
+		sets = append(sets, "is_special=?")
+		args = append(args, *e.IsSpecial)
 	}
 	field("title", d.Title, e.Title)
 	field("title_japanese", d.TitleJapanese, e.TitleJapanese)
