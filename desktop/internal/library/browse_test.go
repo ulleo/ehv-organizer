@@ -185,3 +185,26 @@ func TestTreeOrdersChaptersAndSpecialsWithinEachFolder(t *testing.T) {
 		t.Fatalf("单独保存的空系列 = %+v", c)
 	}
 }
+
+func TestReadLibraryBeforeSpecialsWithoutUpgrading(t *testing.T) {
+	books := openBrowsingSample(t, `
+      ALTER TABLE manga DROP COLUMN is_special;
+      INSERT INTO manga (gid,title,target_folder,status,updated_at)
+          VALUES ('ehv:4','番外','作者','packed','2026-12-01');
+      INSERT INTO series VALUES (42,'四季','作者');
+      INSERT INTO manga_series VALUES ('ehv:4',42,'4',4);`)
+	detail, err := books.Detail("ehv:4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.IsSpecial {
+		t.Error("旧库章节被误认作特典")
+	}
+	tree, err := books.Tree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if member := tree[1].Children[0].Children[0]; member.Name != "Ch.4" || member.IsSpecial {
+		t.Fatalf("旧库章节显示 = %+v", member)
+	}
+}

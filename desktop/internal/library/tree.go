@@ -113,7 +113,7 @@ func (s *Service) Tree() ([]*TreeNode, error) {
 		return nil, err
 	}
 	rows, err := db.Query(`SELECT gid,coalesce(nullif(final_title,''),title),status,coalesce(target_folder,''),
-        coalesce(sub_title,''),is_special FROM manga ORDER BY rowid`)
+        coalesce(sub_title,''), ` + specialColumn(db) + ` FROM manga ORDER BY rowid`)
 	if err != nil {
 		return nil, unsupported
 	}

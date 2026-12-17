@@ -45,12 +45,22 @@ func (s *Service) Detail(gid string) (*Detail, error) {
 	return readDetail(db, gid)
 }
 
+// Read-only browsing does not run the legacy is_special migration.
+func specialColumn(db *sql.DB) string {
+	var exists bool
+	err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('manga') WHERE lower(name)='is_special')").Scan(&exists)
+	if err == nil && !exists {
+		return "0"
+	}
+	return "is_special"
+}
+
 func readDetail(db *sql.DB, gid string) (*Detail, error) {
 	d := Detail{Tags: []Tag{}, Series: []Membership{}}
 	err := db.QueryRow(`SELECT gid, coalesce(token,'') <> '', title, coalesce(final_title,''),
         coalesce(category,''), coalesce(language,''), status, replace(updated_at,' ','T'),
         coalesce(title_japanese,''), coalesce(sub_title,''), coalesce(target_folder,''),
-        coalesce(notes,''), coalesce(source_path,''), coalesce(packed_path,''), is_special
+        coalesce(notes,''), coalesce(source_path,''), coalesce(packed_path,''), `+specialColumn(db)+`
         FROM manga WHERE gid=?`, gid).Scan(&d.GID, &d.HasToken, &d.Title, &d.FinalTitle,
 		&d.Category, &d.Language, &d.Status, &d.UpdatedAt, &d.TitleJapanese, &d.SubTitle,
 		&d.TargetFolder, &d.Notes, &d.SourcePath, &d.PackedPath, &d.IsSpecial)
