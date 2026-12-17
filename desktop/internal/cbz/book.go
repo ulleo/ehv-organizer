@@ -99,14 +99,19 @@ func (m *metadata) readTags(db Reader, gid string) error {
 		if ns == "language" && m.language == "" {
 			m.language = languageNames[strings.ToLower(name)]
 		}
-		value := ns + ":" + name
-		display = strings.Join(strings.Fields(icons.ReplaceAllString(display, "")), " ")
-		if display != "" && display != name {
-			value = display + "(" + value + ")"
-		}
-		m.groups[ns] = append(m.groups[ns], value)
+		m.groups[ns] = append(m.groups[ns], FormatTag(ns, name, display))
 	}
 	return rows.Err()
+}
+
+// FormatTag returns the text written to ComicInfo for a single tag.
+func FormatTag(ns, name, display string) string {
+	value := ns + ":" + name
+	display = strings.Join(strings.Fields(icons.ReplaceAllString(display, "")), " ")
+	if display != "" && display != name {
+		return display + "(" + value + ")"
+	}
+	return value
 }
 
 func (m metadata) tags(namespaces ...string) string {
