@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted } from 'vue'
 import { useLibraryViews } from './editor'
+import SeriesMembership from './SeriesMembership.vue'
 import TagEditor from './TagEditor.vue'
 import PackButton from './PackButton.vue'
 import { states } from './status'
@@ -61,9 +62,16 @@ onMounted(load)
         </template>
         <dt>系列</dt>
         <dd>
-          <div v-for="series in item.series" :key="series.id">
-            {{ series.name }} <span v-if="series.chapter" class="text-slate-600">{{ item.is_special ? 'SP' : 'Ch.' }}{{ series.chapter }}</span>
-          </div>
+          <template v-for="series in item.series" :key="series.id">
+            <SeriesMembership v-if="writable" :gid="gid" :series="series" :special="form.is_special" />
+            <div v-else>
+              {{ series.name }} <span v-if="series.chapter" class="text-slate-600">{{ item.is_special ? 'SP' : 'Ch.' }}{{ series.chapter }}</span>
+            </div>
+          </template>
+          <label v-if="writable && item.series.length" class="mt-2 flex items-center gap-2">
+            <input v-model="form.is_special" type="checkbox" aria-label="标记为特典" class="accent-teal-700">
+            标记为特典
+          </label>
           <span v-if="!item.series.length">未加入系列</span>
         </dd>
         <template v-if="!writable">

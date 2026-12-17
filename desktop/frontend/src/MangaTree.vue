@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { loadTree, type TreeNode } from './library'
+import SeriesPanel from './SeriesPanel.vue'
+import DirectoryPanel from './DirectoryPanel.vue'
 import MangaDetail from './MangaDetail.vue'
 import TreeBranch from './TreeBranch.vue'
 import { useLibraryViews } from './editor'
@@ -35,7 +37,8 @@ async function load() {
   }
 }
 
-useLibraryViews().registerTree(load)
+const { writable, registerTree } = useLibraryViews()
+registerTree(load)
 onMounted(load)
 </script>
 
@@ -52,12 +55,14 @@ onMounted(load)
     <template v-if="selected">
       <span class="text-sm text-slate-600">{{ selected.series_id ? '系列' : '目录' }}</span>
       <h2 class="mt-2 text-xl font-semibold wrap-anywhere">{{ selected.name === '_unknown' ? '未分组' : selected.name }}</h2>
-      <p class="mt-3 flex items-center gap-3 text-sm text-slate-600">
+      <SeriesPanel v-if="writable && selected.series_id" :key="selected.series_id" :node="selected" :id="selected.series_id" />
+      <p v-else class="mt-3 flex items-center gap-3 text-sm text-slate-600">
         {{ selected.children?.length ? selected.children.length + ' 项' : '暂无成员' }}
         <span v-if="selected.status" class="rounded-md px-2 py-1 text-xs" :class="states[selected.status]?.color">
           {{ states[selected.status]?.label }}
         </span>
       </p>
+      <DirectoryPanel v-if="writable && !selected.series_id" :key="selected.name" :node="selected" />
     </template>
     <p v-else class="mt-20 text-center text-sm text-slate-500">在左侧选择目录或漫画，查看详情</p>
   </section>

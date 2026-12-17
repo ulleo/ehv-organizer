@@ -1,7 +1,7 @@
 import { computed, inject, onUnmounted, provide, ref, type InjectionKey } from 'vue'
 import { getDetail, saveManga, setTagManual, type Detail, type Editable, type MangaEdit, type Tag } from './library'
 
-const keys = ['title', 'title_japanese', 'final_title', 'sub_title', 'category', 'language', 'notes', 'status'] as const
+const keys = ['is_special', 'title', 'title_japanese', 'final_title', 'sub_title', 'category', 'language', 'notes', 'status'] as const
 
 interface Submission {
   original: Detail
@@ -79,6 +79,8 @@ function createEditor(gid: string, changed: () => void) {
         Object.assign(fields, { [key]: form.value[key] })
       }
     }
+    // A membership change can invalidate even an unsaved special flag.
+    if (!next.series.length) fields.is_special = false
     form.value = fields
     item.value = next
   }
