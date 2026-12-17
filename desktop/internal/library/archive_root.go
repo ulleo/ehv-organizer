@@ -3,6 +3,7 @@ package library
 import (
 	"database/sql"
 
+	"github.com/ulleo/ehv-organizer/desktop/internal/cbz"
 	"github.com/ulleo/ehv-organizer/desktop/internal/safepath"
 )
 
@@ -45,4 +46,50 @@ func rememberArchiveRoot(db interface {
 	}
 	_, err = db.Exec("INSERT INTO config(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO NOTHING", initialArchiveRoot, root, timestamp())
 	return err
+}
+
+// An explicit library switch can invalidate packed status. Never scan
+// downloads, delete records, or promote an organized book during setup.
+func verifyLibrarySwitch(p Paths) error {
+	db, err := openWritable(p.Database)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return inTransaction(db, func(tx *sql.Tx) error {
+		lib, err := cbz.NewLibrary(tx, p.Kavita, p.Download, p.Export)
+		if err != nil {
+			return err
+		}
+		rows, err := tx.Query("SELECT gid FROM manga WHERE status='packed' AND "+rootQuery+"<>?2", initialArchiveRoot, lib.Root())
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		var gids []string
+		for rows.Next() {
+			var gid string
+			if err := rows.Scan(&gid); err != nil {
+				return err
+			}
+			gids = append(gids, gid)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, gid := range gids {
+			book, err := cbz.Load(tx, gid)
+			if err != nil {
+				return err
+			}
+			if lib.Verify(book) != nil {
+				if err := MarkStale(tx, gid); err != nil {
+					return err
+				}
+			} else if err := registerArchive(tx, gid, lib.Root()); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

@@ -264,3 +264,36 @@ func TestYAMLDoesNotTransferArchiveOwnershipToAnotherDatabase(t *testing.T) {
 		t.Fatal("另一书库原件已被改写")
 	}
 }
+
+func TestChangingLibraryVerifiesPackedBooksWithoutScanning(t *testing.T) {
+	for _, choice := range []string{"empty", "copy", "offline"} {
+		t.Run(choice, func(t *testing.T) {
+			s, p := packSetup(t)
+			if _, err := s.Pack("ehv:42"); err != nil {
+				t.Fatal(err)
+			}
+			old := readBytes(t, filepath.Join(p.Kavita, ordinary))
+			newRoot := t.TempDir()
+			want := "organized"
+			switch choice {
+			case "copy":
+				dest := filepath.Join(newRoot, ordinary)
+				if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(dest, old, 0600); err != nil {
+					t.Fatal(err)
+				}
+				want = "packed"
+			case "offline":
+				newRoot = filepath.Join(newRoot, "offline")
+				want = "packed"
+			}
+			s = switchArchiveRoot(t, s, newRoot)
+			d, err := s.Detail("ehv:42")
+			if err != nil || d.Status != want || d.PackedPath != ordinary || !bytes.Equal(old, readBytes(t, filepath.Join(p.Kavita, ordinary))) {
+				t.Fatalf("切换书库后的旧件和状态：%+v %v", d, err)
+			}
+		})
+	}
+}

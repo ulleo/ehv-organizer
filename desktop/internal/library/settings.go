@@ -87,7 +87,7 @@ func (s *Service) Resume() (*Page, error) {
 	if err != nil || p.Database == "" {
 		return nil, err
 	}
-	return s.activate(p, false, nil)
+	return s.activate(p, nil, nil)
 }
 
 func (s *Service) savedPaths() (Paths, error) {
