@@ -95,7 +95,7 @@ func (s *Service) validatePaths(p Paths) error {
 	if info, err := os.Lstat(s.settingsFile); err == nil && (!info.Mode().IsRegular() || !singleLink(s.settingsFile, info)) {
 		return errors.New("桌面设置不可使用符号链接或硬链接。")
 	}
-	if err := isolate([]string{p.Database, s.settingsFile, p.Kavita}, p.Download, p.Export, s.current.Download, s.current.Export); err != nil {
+	if err := s.checkKnownSources(p); err != nil {
 		return err
 	}
 	if err := isolate([]string{p.Database}, s.settingsFile); err != nil {
@@ -107,7 +107,7 @@ func (s *Service) validatePaths(p Paths) error {
 			return err
 		}
 		defer db.Close()
-		if err := protectSources(db, p.Database, p.Database+".backup", p.Kavita, s.settingsFile); err != nil {
+		if err := s.protectSources(db, p.Database, p.Database+".backup", p.Kavita, s.settingsFile); err != nil {
 			return err
 		}
 	}

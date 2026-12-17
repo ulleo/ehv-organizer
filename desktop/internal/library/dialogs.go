@@ -3,6 +3,7 @@ package library
 import (
 	"errors"
 	"os"
+	"path/filepath"
 )
 
 type Dialogs struct {
@@ -11,7 +12,20 @@ type Dialogs struct {
 }
 
 func (d *Dialogs) Select(kind string) (string, error) {
-	return d.Pick(kind)
+	if kind != "new" {
+		return d.Pick(kind)
+	}
+	// A native save panel may test-create the file before we can check it.
+	// Only ask for an existing directory and suggest an editable filename.
+	dir, err := d.Pick("directory")
+	if err != nil || dir == "" {
+		return "", err
+	}
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return "", errors.New("请选择已存在的目录。")
+	}
+	return filepath.Join(dir, "workspace.db"), nil
 }
 
 func (d *Dialogs) Reveal(value string) error {

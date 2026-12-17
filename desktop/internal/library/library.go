@@ -34,6 +34,7 @@ type Manga struct {
 }
 
 type Service struct {
+	sources      map[string]struct{}
 	identity     os.FileInfo
 	settingsFile string
 	current      Paths
@@ -58,6 +59,9 @@ func (s *Service) Open() (*Page, error) {
 	defer s.mu.Unlock()
 	page, err := readPage(path, 1)
 	if err == nil {
+		if err := s.rememberLibrary(s.path); err != nil {
+			return nil, err
+		}
 		s.path = path
 		s.current = Paths{}
 		s.identity = nil
@@ -81,6 +85,10 @@ func openReadOnly(path string) (*sql.DB, error) {
 	info, err := os.Stat(resolved)
 	if err != nil || !info.Mode().IsRegular() {
 		return nil, unreadable
+	}
+	// A hard link may have committed WAL data under a different filename.
+	if !singleLink(resolved, info) {
+		return nil, errors.New("整理库存在硬链接，无法确认日志完整性。请关闭旧版并选择独立的数据库文件。")
 	}
 	// immutable=1 avoids creating SQLite sidecars, but ignores uncheckpointed changes.
 	for _, suffix := range []string{"-wal", "-journal"} {

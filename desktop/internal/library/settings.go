@@ -2,16 +2,27 @@ package library
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v4"
 )
 
 type profile struct {
-	Desktop bool  `yaml:"desktop"`
-	Paths   Paths `yaml:"paths"`
+	Sources []string `yaml:"protected_sources,omitempty"`
+	Desktop bool     `yaml:"desktop"`
+	Paths   Paths    `yaml:"paths"`
+}
+
+func (s *Service) checkKnownSources(p Paths) error {
+	if strings.EqualFold(filepath.Ext(p.Database), ".backup") {
+		return errors.New("备份只能只读打开，请导入到新的工作库文件。")
+	}
+	sources := slices.Collect(maps.Keys(s.sources))
+	return isolate([]string{p.Database, p.Database + ".backup", s.settingsFile, p.Kavita}, append(sources, p.Download, p.Export)...)
 }
 
 func (s *Service) Settings() Paths {
@@ -27,7 +38,7 @@ func (s *Service) Resume() (*Page, error) {
 	if err != nil || p.Database == "" {
 		return nil, err
 	}
-	return s.activate(p, false)
+	return s.activate(p, false, nil)
 }
 
 func (s *Service) savedPaths() (Paths, error) {
@@ -39,11 +50,18 @@ func (s *Service) savedPaths() (Paths, error) {
 	if err != nil || yaml.Unmarshal(data, &saved) != nil || !saved.Desktop || !filepath.IsAbs(saved.Paths.Database) {
 		return Paths{}, errors.New("无法读取桌面设置，请重新选择工作库。")
 	}
+	s.remember(saved.Sources...)
+	s.remember(saved.Paths.Download, saved.Paths.Export)
+	if saved.Paths.Database != s.path {
+		if err := s.rememberLibrary(saved.Paths.Database); err != nil {
+			return Paths{}, err
+		}
+	}
 	return saved.Paths, nil
 }
 
-func saveProfile(path string, p Paths) error {
-	data, err := yaml.Marshal(profile{Desktop: true, Paths: p})
+func (s *Service) saveProfile(path string, p Paths) error {
+	data, err := yaml.Marshal(profile{Desktop: true, Paths: p, Sources: slices.Sorted(maps.Keys(s.sources))})
 	if err != nil {
 		return err
 	}
@@ -78,7 +96,28 @@ func absolute(value string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		value = filepath.Join(home, value[1:])
+		value = home + value[1:]
+	}
+	// Abs and Join collapse "alias/.." before resolving alias. Resolve
+	// through the final parent segment first, allowing new leaves after it.
+	slash := filepath.ToSlash(value)
+	if strings.Contains("/"+slash+"/", "/../") {
+		if !filepath.IsAbs(value) {
+			if filepath.VolumeName(value) != "" {
+				return "", errors.New("请指定完整路径。")
+			}
+			base, err := os.Getwd()
+			if err != nil {
+				return "", err
+			}
+			slash = filepath.ToSlash(base) + "/" + slash
+		}
+		end := strings.LastIndex(slash+"/", "/../") + 3
+		parent, err := filepath.EvalSymlinks(filepath.FromSlash(slash[:end]))
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(parent, filepath.FromSlash(slash[end:])), nil
 	}
 	return filepath.Abs(value)
 }

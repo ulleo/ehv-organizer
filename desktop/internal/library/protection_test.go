@@ -1,0 +1,226 @@
+package library_test
+
+import (
+	"database/sql"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/ulleo/ehv-organizer/desktop/internal/library"
+)
+
+func TestSourcePathsOutliveReadOnlyAndWorkingLibrarySwitches(t *testing.T) {
+	root := t.TempDir()
+	source := filepath.Join(root, "gone", "1")
+	if err := os.MkdirAll(source, 0700); err != nil {
+		t.Fatal(err)
+	}
+	legacy := makeLegacy(t, root, "")
+	other := makeLegacy(t, t.TempDir(), "")
+	profile := filepath.Join(root, "desktop.yaml")
+	s := library.NewDesktop(func() (string, error) { return other, nil }, profile)
+	if _, err := s.Configure(library.Setup{Mode: "import", LegacyDatabase: legacy, Paths: library.Paths{Database: filepath.Join(root, "first.db")}}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(stage string) {
+		t.Helper()
+		for _, request := range []library.Setup{
+			{Mode: "create", Paths: library.Paths{Database: filepath.Join(source, "new.db")}},
+			{Mode: "create", Paths: library.Paths{Database: filepath.Join(root, "new.db"), Kavita: source}},
+			{Mode: "import", LegacyDatabase: other, Paths: library.Paths{Database: filepath.Join(source, "work.db")}},
+		} {
+			if _, err := s.Configure(request); err == nil {
+				t.Fatalf("%s 允许写入历史下载目录", stage)
+			}
+		}
+		if entries, err := os.ReadDir(source); err != nil || len(entries) != 0 {
+			t.Fatalf("%s 修改了下载目录", stage)
+		}
+	}
+	if _, err := s.Open(); err != nil {
+		t.Fatal(err)
+	}
+	check("切换只读库后")
+	if _, err := s.Configure(library.Setup{Mode: "create", Paths: library.Paths{Database: filepath.Join(root, "second.db")}}); err != nil {
+		t.Fatal(err)
+	}
+	check("切换工作库后")
+	s = library.NewDesktop(nil, profile)
+	if _, err := s.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	check("重启后")
+}
+
+func TestRefuseHardLinkedLibraryWithUpdatesUnderAnotherName(t *testing.T) {
+	root := t.TempDir()
+	legacy := makeLegacy(t, root, "")
+	alias := filepath.Join(root, "alias.db")
+	if err := os.Link(legacy, alias); err != nil {
+		t.Skipf("无法建立硬链接: %v", err)
+	}
+	db, err := sql.Open("sqlite", legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("PRAGMA journal_mode=WAL;UPDATE manga SET packed_path='新件.cbz'"); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(legacy + "-wal"); err != nil || info.Size() == 0 {
+		t.Fatal("缺少已提交但尚未合并的 WAL")
+	}
+	s := library.NewDesktop(func() (string, error) { return alias, nil }, filepath.Join(root, "desktop.yaml"))
+	if _, err := s.Open(); err == nil {
+		t.Error("只读模式可能读取过期的旧包路径")
+	}
+	work := filepath.Join(root, "work.db")
+	if _, err := s.Configure(library.Setup{Mode: "import", LegacyDatabase: alias, Paths: library.Paths{Database: work}}); err == nil {
+		t.Error("通过硬链接导入了不完整的快照")
+	}
+	for _, path := range []string{work, work + ".backup"} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("不应创建 %s", path)
+		}
+	}
+}
+
+func TestResolveParentAfterSymlinkInLegacyPaths(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
+	t.Chdir(root)
+	legacy := makeLegacy(t, root, "")
+	source := filepath.Join(root, "branch", "src")
+	other := filepath.Join(root, "branch", "other")
+	for _, dir := range []string{source, other} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(other, filepath.Join(root, "alias")); err != nil {
+		t.Skipf("无法创建目录符号链接：%v", err)
+	}
+	s := desktop(t, root)
+	for _, prefix := range []string{root + "/", "~/", ""} {
+		cfg := filepath.Join(root, "old.yaml")
+		if err := os.WriteFile(cfg, []byte("paths:\n  database: "+legacy+"\n  ehviewer_download: "+prefix+"alias/../src\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		setup, err := s.Preview(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expected, err := filepath.EvalSymlinks(source)
+		if err != nil || setup.Paths.Download != expected {
+			t.Errorf("目录解析=%q，期望 %q", setup.Paths.Download, expected)
+		}
+		setup.Paths.Database = filepath.Join(source, "new.db")
+		if _, err := s.Configure(setup); err == nil {
+			t.Error("导入写入了下载源")
+		}
+		if entries, err := os.ReadDir(source); err != nil || len(entries) != 0 {
+			t.Fatal("保护源目录前已写入备份或工作库")
+		}
+	}
+}
+
+func TestBackupCannotBeOpenedForWriting(t *testing.T) {
+	root := t.TempDir()
+	s := desktop(t, root)
+	first := filepath.Join(root, "first.db")
+	second := filepath.Join(root, "second.db")
+	if _, err := s.Configure(library.Setup{Mode: "create", Paths: library.Paths{Database: first}}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.Configure(library.Setup{Mode: "import", LegacyDatabase: first, Paths: library.Paths{Database: second}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backup := second + ".backup"
+	if page, err := s.Configure(library.Setup{Mode: "open", Paths: library.Paths{Database: backup}}); err == nil || page != nil {
+		t.Fatal("直接把备份当成工作库")
+	}
+	reader := library.New(func() (string, error) { return backup, nil })
+	if page, err := reader.Open(); err != nil || page.Writable {
+		t.Fatalf("备份只读打开：%+v %v", page, err)
+	}
+}
+
+func TestSavingPathsDoesNotRebindReplacedDatabase(t *testing.T) {
+	root := t.TempDir()
+	s := desktop(t, root)
+	a, b := filepath.Join(root, "a.db"), filepath.Join(root, "b.db")
+	for _, path := range []string{b, a} {
+		if _, err := s.Configure(library.Setup{Mode: "create", Paths: library.Paths{Database: path}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settings := s.Settings()
+	if err := os.Rename(a, filepath.Join(root, "saved.db")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(b, a); err != nil {
+		t.Fatal(err)
+	}
+	settings.Kavita = filepath.Join(root, "new-library")
+	if _, err := s.Configure(library.Setup{Mode: "save", Paths: settings}); err == nil {
+		t.Error("替换工作库后保存设置未被拒绝")
+	}
+	if s.Settings().Kavita != "" {
+		t.Error("保存失败后设置发生变化")
+	}
+	err := library.Write(s, func(tx *sql.Tx, _ library.Paths) error {
+		_, err := tx.Exec("INSERT INTO config VALUES ('changed','','2026-01-01')")
+		return err
+	})
+	if err == nil {
+		t.Fatal("保存设置绕过了工作库身份检查")
+	}
+}
+
+func TestNewDatabaseChooserOnlySelectsExistingDirectory(t *testing.T) {
+	root := t.TempDir()
+	files := library.Dialogs{Pick: func(kind string) (string, error) {
+		if kind != "directory" {
+			return "", os.ErrInvalid
+		}
+		return root, nil
+	}}
+	name, err := files.Select("new")
+	if err != nil || name != filepath.Join(root, "workspace.db") {
+		t.Fatalf("未选用已有目录并建议工作库文件名: %s %v", name, err)
+	}
+	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+		t.Fatal("未提交前产生了文件")
+	}
+}
+
+func TestProtectOriginalDirectoryEvenIfAliasMoves(t *testing.T) {
+	root := t.TempDir()
+	source := filepath.Join(root, "downloads")
+	alias := filepath.Join(root, "alias")
+	if err := os.Mkdir(source, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(source, alias); err != nil {
+		t.Skipf("无法创建符号链接：%v", err)
+	}
+	s := desktop(t, root)
+	if _, err := s.Configure(library.Setup{Mode: "create", Paths: library.Paths{Database: filepath.Join(root, "work.db"), Download: alias}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(alias, filepath.Join(root, "old-alias")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(alias, 0700); err != nil {
+		t.Fatal(err)
+	}
+	s = desktop(t, root)
+	if _, err := s.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Configure(library.Setup{Mode: "create", Paths: library.Paths{Database: filepath.Join(source, "new.db")}}); err == nil {
+		t.Fatal("符号链接变动后允许写入原下载目录")
+	}
+}

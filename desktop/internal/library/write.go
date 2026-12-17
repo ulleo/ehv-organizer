@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"os"
+	"path/filepath"
 )
 
 // Write runs a single immediate transaction. A failed operation rolls back.
@@ -67,10 +68,42 @@ func (s *Service) checkWorking(p Paths) (os.FileInfo, error) {
 		return nil, err
 	}
 
-	return file, protectSources(db, p.Database, p.Kavita, s.settingsFile)
+	return file, s.protectSources(db, p.Database, p.Kavita, s.settingsFile)
 }
 
-func protectSources(db *sql.DB, outputs ...string) error {
+// A source remains read-only when its catalog is no longer active.
+func (s *Service) remember(paths ...string) {
+	if s.sources == nil {
+		s.sources = make(map[string]struct{})
+	}
+	for _, name := range paths {
+		if name == "" {
+			continue
+		}
+		s.sources[name] = struct{}{}
+		// Keep the original directory protected even if a link later moves.
+		if resolved, err := filepath.EvalSymlinks(name); err == nil {
+			s.sources[resolved] = struct{}{}
+		}
+	}
+}
+
+func (s *Service) rememberLibrary(path string) error {
+	if path == "" {
+		return nil
+	}
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		return nil
+	}
+	db, err := openReadOnly(path)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return s.protectSources(db)
+}
+
+func (s *Service) protectSources(db *sql.DB, outputs ...string) error {
 	rows, err := db.Query("SELECT DISTINCT source_path FROM manga WHERE source_path<>''")
 	if err != nil {
 		return err
@@ -82,10 +115,18 @@ func protectSources(db *sql.DB, outputs ...string) error {
 		if err := rows.Scan(&source); err != nil {
 			return err
 		}
-		sources = append(sources, source)
+		if _, known := s.sources[source]; !known {
+			sources = append(sources, source)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	return isolate(outputs, sources...)
+	if len(outputs) > 0 {
+		if err := isolate(outputs, sources...); err != nil {
+			return err
+		}
+	}
+	s.remember(sources...)
+	return nil
 }
