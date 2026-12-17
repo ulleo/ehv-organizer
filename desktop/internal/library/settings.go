@@ -100,6 +100,21 @@ func (s *Service) savedPaths() (Paths, error) {
 		return Paths{}, errors.New("无法读取桌面设置，请重新选择工作库。")
 	}
 	s.savedSources = len(saved.Sources)
+	// Older profiles mixed download roots, galleries and exports.
+	// Retain top-level directories without enumerating each gallery.
+	if saved.Downloads == nil {
+		known := make(map[string]bool)
+		for _, path := range saved.Sources {
+			known[path] = true
+		}
+		for _, path := range saved.Sources {
+			if !known[filepath.Dir(path)] {
+				if info, err := os.Stat(path); err == nil && info.IsDir() {
+					s.rememberDownloads(path)
+				}
+			}
+		}
+	}
 	s.rememberDownloads(saved.Downloads...)
 	s.rememberDownloads(saved.Paths.Download)
 	s.remember(saved.Sources...)
