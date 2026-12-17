@@ -5,7 +5,7 @@ import LibraryBrowser from './LibraryBrowser.vue'
 
 vi.mock('./library', () => ({
   searchManga: vi.fn(), getDetail: vi.fn(), loadTree: vi.fn(),
-  saveManga: vi.fn(), setTagManual: vi.fn(),
+  saveManga: vi.fn(), setTagManual: vi.fn(), packManga: vi.fn(),
 }))
 
 const book: library.Detail = {
@@ -230,4 +230,31 @@ test('正在保存旧书时切到另一册，保留当前作品的草稿和选�
   expect(value(view, '原标题').element.value).toBe('另一册')
   expect(value(view, '备注').element.value).toBe('第二册草稿')
   expect(value(view, '整理状态').element.value).toBe('packed')
+})
+
+test('单本重打失败刷新详情和列表，保留未提交修改，重试后区分成功及清理警告', async () => {
+  const view = await open()
+  const stale = { ...book, status: 'organized' as const }
+  vi.mocked(library.packManga).mockRejectedValueOnce(new Error('旧件归属冲突'))
+  vi.mocked(library.getDetail).mockResolvedValueOnce(stale)
+  vi.mocked(library.searchManga).mockResolvedValueOnce({
+    name: 'work.db', writable: true, total: 2, page: 1, page_size: 20, items: [stale, other],
+    stats: { total: 2, pending: 0, organized: 1, packed: 1, error: 0 },
+  })
+  await value(view, '备注').setValue('未提交')
+  await click(view, '重新打包')
+  expect(view.get('aside').text()).toContain('旧件归属冲突')
+  expect(view.get('aside').text()).toContain('待重打')
+  expect(view.get('[aria-label="漫画列表"]').text()).toContain('已整理')
+  expect(value(view, '备注').element.value).toBe('未提交')
+
+  vi.mocked(library.packManga).mockResolvedValueOnce({
+    path: book.packed_path, pages: 2, skipped: ['旧件清理失败'],
+  })
+  await click(view, '重新打包')
+  expect(view.get('aside').text()).toContain('已打包')
+  expect(view.get('aside').text()).toContain('旧件清理失败')
+  expect(view.get('aside').text()).not.toContain('旧件归属冲突')
+  expect(value(view, '整理状态').element.value).toBe('packed')
+  expect(value(view, '备注').element.value).toBe('未提交')
 })

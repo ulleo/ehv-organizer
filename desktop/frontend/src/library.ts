@@ -85,3 +85,7 @@ export function setTagManual(gid: string, key: TagKey, manual: boolean): Promise
 export function saveManga(gid: string, edit: MangaEdit): Promise<Detail> {
   return Call.ByName(service + '.SaveManga', gid, edit)
 }
+
+export function packManga(gid: string): Promise<{ path: string; pages: number; skipped: string[] }> {
+  return Call.ByName(service + '.Pack', gid)
+}
