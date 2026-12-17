@@ -49,7 +49,7 @@ func (s *Service) Configure(req Setup) (*Page, error) {
 	var expected os.FileInfo
 	switch req.Mode {
 	case "create":
-		if err := createDatabase(p.Database); err != nil {
+		if err := createDatabase(p); err != nil {
 			return nil, err
 		}
 	case "import":
@@ -75,7 +75,8 @@ func (s *Service) Configure(req Setup) (*Page, error) {
 	return s.activate(p, true, expected)
 }
 
-func createDatabase(path string) error {
+func createDatabase(p Paths) error {
+	path := p.Database
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return errors.New("无法创建工作库，请选择未占用的文件名。")
@@ -88,6 +89,9 @@ func createDatabase(path string) error {
 		return err
 	}
 	_, err = db.Exec(schema)
+	if err == nil {
+		err = rememberArchiveRoot(db, p.Kavita)
+	}
 	db.Close()
 	return err
 }

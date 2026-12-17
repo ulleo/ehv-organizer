@@ -103,7 +103,11 @@ func (disk packStorage) packBook(db *sql.DB, p Paths, gid string) (result *PackR
 	if len(book.Candidates) == 0 {
 		return nil, fmt.Errorf("未分组（_unknown），请先整理到位")
 	}
-	old, err := previousArchive(lib, book)
+	root, err := archiveRoot(db, gid)
+	if err != nil {
+		return nil, err
+	}
+	old, err := previousArchive(db, lib, book, root)
 	if err != nil {
 		return nil, fmt.Errorf("名称冲突，保留旧件 %s：%w", book.PackedPath, err)
 	}
@@ -131,7 +135,8 @@ func (disk packStorage) packBook(db *sql.DB, p Paths, gid string) (result *PackR
 	if prior.info == nil {
 		prior = target
 	}
-	err = writeArchive(f, book, prior, result)
+	requirePages := book.PackedPath != "" && root != lib.Root() && prior.info == nil
+	err = writeArchive(f, book, prior, result, requirePages)
 	if err == nil {
 		err = disk.Sync(f)
 	}
@@ -178,12 +183,15 @@ func (disk packStorage) packBook(db *sql.DB, p Paths, gid string) (result *PackR
 		return nil, fmt.Errorf("打包期间目标路径已变化或被占用：%s", rel)
 	}
 	if book.PackedPath != "" {
-		prior, err := previousArchive(lib, book)
+		if currentRoot, err := archiveRoot(tx, gid); err != nil || currentRoot != root {
+			return nil, errors.New("打包期间旧 CBZ 的登记书库已变化")
+		}
+		prior, err := previousArchive(tx, lib, book, root)
 		if err != nil || old.dest != prior.dest || old.info != nil && !sameVersion(old.info, prior.info) {
 			return nil, fmt.Errorf("打包期间旧 CBZ 已变化，请核对后重试")
 		}
 	}
-	pub := publication{packStorage: disk, dir: dir, old: old, target: target, tmp: tmp, prepared: prepared}
+	pub := publication{packStorage: disk, dir: dir, old: old, target: target, tmp: tmp, prepared: prepared, originalRoot: root}
 	err = pub.publish()
 	if err == nil {
 		var update sql.Result
@@ -193,6 +201,9 @@ func (disk packStorage) packBook(db *sql.DB, p Paths, gid string) (result *PackR
 				err = fmt.Errorf("整理记录已变化")
 			}
 		}
+	}
+	if err == nil && root != lib.Root() {
+		err = registerArchive(tx, gid, lib.Root())
 	}
 	if err == nil {
 		err = disk.Commit(tx)

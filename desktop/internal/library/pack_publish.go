@@ -9,11 +9,11 @@ import (
 	"path/filepath"
 
 	"github.com/ulleo/ehv-organizer/desktop/internal/cbz"
-	"github.com/ulleo/ehv-organizer/desktop/internal/safepath"
 )
 
 type publication struct {
 	packStorage
+	originalRoot        string
 	dir                 *os.Root
 	old, target         archivePath
 	tmp, backup         string
@@ -109,7 +109,12 @@ func (pub *publication) recover(db *sql.DB, p Paths, book cbz.Book, cause error,
 	if !committed && pub.backup == "" {
 		return cause
 	}
-	if err := recordRecovery(db, p, book.GID, expected, &recovery, committed); err != nil {
+	if recovery.info == nil {
+		// No local backup. The previous path may still be valid in the
+		// original library even when it was absent from this one.
+		recovery.rel = book.PackedPath
+	}
+	if err := recordRecovery(db, p, book.GID, expected, pub.originalRoot, &recovery, committed); err != nil {
 		return fmt.Errorf("%w；登记恢复路径失败，请核对 %s：%v", cause, recovery.dest, err)
 	}
 	if recovery.rel == "" {
@@ -118,7 +123,7 @@ func (pub *publication) recover(db *sql.DB, p Paths, book cbz.Book, cause error,
 	return fmt.Errorf("%w；保留原包供重试：%s", cause, recovery.rel)
 }
 
-func recordRecovery(db *sql.DB, p Paths, gid, expected string, copy *archivePath, committed bool) error {
+func recordRecovery(db *sql.DB, p Paths, gid, expected, root string, copy *archivePath, committed bool) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return err
@@ -129,13 +134,10 @@ func recordRecovery(db *sql.DB, p Paths, gid, expected string, copy *archivePath
 		if err != nil {
 			return err
 		}
+		root = lib.Root()
 		if dest, err := lib.Resolve(gid, copy.rel); err != nil || dest != copy.dest {
 			// The logical path may now be an alias for another book. Locate
 			// the original physical directory within this library instead.
-			root, err := safepath.Physical(p.Kavita)
-			if err != nil {
-				return err
-			}
 			rel, err := filepath.Rel(root, copy.dest)
 			if err != nil {
 				return err
@@ -160,6 +162,9 @@ func recordRecovery(db *sql.DB, p Paths, gid, expected string, copy *archivePath
 	}
 	if n, _ := result.RowsAffected(); n != 1 {
 		return errors.New("入库记录已变化")
+	}
+	if err := registerArchive(tx, gid, root); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

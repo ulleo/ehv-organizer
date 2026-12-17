@@ -48,6 +48,8 @@ func (p *archivePath) openOwned(gid string, registered bool) (*os.File, *zip.Rea
 	return f, z, nil
 }
 
+var errUnknownArchive = errors.New("CBZ 归属不明")
+
 // Even a registered path can belong to another work. Every Gid in every
 // root metadata entry must agree. An unregistered copy needs a positive ID.
 func checkOwnership(z *zip.Reader, gid string, known bool) error {
@@ -78,7 +80,7 @@ func checkOwnership(z *zip.Reader, gid string, known bool) error {
 		}
 	}
 	if !known {
-		return errors.New("CBZ 归属不明")
+		return errUnknownArchive
 	}
 	return nil
 }
@@ -115,7 +117,7 @@ func metadataIDs(r io.Reader) ([]string, error) {
 	}
 }
 
-func previousArchive(lib *cbz.Library, book cbz.Book) (archivePath, error) {
+func previousArchive(db sqliteReader, lib *cbz.Library, book cbz.Book, root string) (archivePath, error) {
 	if book.PackedPath == "" {
 		return archivePath{}, nil
 	}
@@ -128,12 +130,42 @@ func previousArchive(lib *cbz.Library, book cbz.Book) (archivePath, error) {
 	if err != nil {
 		return archivePath{}, err
 	}
-	f, _, err := old.openOwned(book.GID, true)
+	f, _, err := old.openOwned(book.GID, root == lib.Root())
+	if errors.Is(err, errUnknownArchive) && matchesOriginal(db, root, book, old.dest) {
+		f, _, err = old.openOwned(book.GID, true)
+	}
 	if err != nil {
+		if root != lib.Root() {
+			// The same name in a different library is just an occupied
+			// candidate. Do not read its payload or schedule its cleanup.
+			return archivePath{}, nil
+		}
 		return archivePath{}, err
 	}
 	f.Close()
 	return old, nil
+}
+
+// A byte-for-byte copy of a registered legacy CBZ may predate Gid.
+// Never write to or clean up the original library during the comparison.
+func matchesOriginal(db sqliteReader, root string, book cbz.Book, dest string) bool {
+	if root == "" {
+		return false
+	}
+	original, err := cbz.NewLibrary(db, root)
+	if err != nil || original.Root() != root {
+		return false
+	}
+	path, err := original.Resolve(book.GID, book.PackedPath)
+	if err != nil {
+		return false
+	}
+	before, err := digest(path)
+	if err != nil {
+		return false
+	}
+	after, err := digest(dest)
+	return err == nil && before == after
 }
 
 func chooseArchive(lib *cbz.Library, book cbz.Book, previous archivePath) (archivePath, error) {

@@ -8,7 +8,7 @@ import (
 
 // A dedicated connection with FK actions off prevents cascades when the
 // series parent is rebuilt. Check all references before committing.
-func upgrade(db *sql.DB, original map[string]location) error {
+func upgrade(db *sql.DB, original map[string]location, originalRoot string) error {
 	if _, err := db.Exec("PRAGMA foreign_keys=OFF"); err != nil {
 		return err
 	}
@@ -35,6 +35,9 @@ func upgrade(db *sql.DB, original map[string]location) error {
 			updated_at=strftime('%Y-%m-%d %H:%M:%f000','now')
 		WHERE is_special=1 AND NOT EXISTS (SELECT 1 FROM manga_series WHERE manga_gid=manga.gid);
 		PRAGMA application_id = 0x45485631;`); err != nil {
+		return err
+	}
+	if err := rememberArchiveRoot(tx, originalRoot); err != nil {
 		return err
 	}
 	after, err := checkLocations(tx)

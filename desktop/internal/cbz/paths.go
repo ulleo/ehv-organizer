@@ -19,6 +19,9 @@ type Library struct {
 var errUnsafe = errors.New("CBZ 路径不安全")
 var errReserved = errors.New("CBZ 路径被其他记录占用")
 
+// Root is the resolved directory used for this reservation snapshot.
+func (l *Library) Root() string { return l.root }
+
 // NewLibrary checks the absolute library root against every historical
 // source_path and any configured download and export paths in sources.
 func NewLibrary(db Reader, root string, sources ...string) (*Library, error) {
