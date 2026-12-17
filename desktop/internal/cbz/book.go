@@ -201,14 +201,15 @@ func (m *metadata) readSeries(db Reader, b *Book) error {
 			return err
 		}
 	}
-	m.number = chapterLabel(m.number, m.special)
+	m.number = ChapterLabel(m.number, m.special)
 	return nil
 }
 
 var numbers = regexp.MustCompile(`^\p{Nd}+(\.\p{Nd}+)?(-\p{Nd}+(\.\p{Nd}+)?)?$`)
 var zeroFraction = regexp.MustCompile(`\.0+(-|$)`)
 
-func chapterLabel(chapter string, special bool) string {
+// ChapterLabel formats chapter ranges and numbered specials for display and packing.
+func ChapterLabel(chapter string, special bool) string {
 	chapter = strings.TrimSpace(chapter)
 	if numbers.MatchString(chapter) {
 		chapter = zeroFraction.ReplaceAllString(chapter, "$1")
