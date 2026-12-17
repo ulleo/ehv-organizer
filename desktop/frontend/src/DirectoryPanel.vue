@@ -9,7 +9,7 @@ import { useTasks } from './tasks'
 
 const tasks = useTasks()
 const props = defineProps<{ node: TreeNode }>()
-const grouped = computed(() => props.node.status !== 'pending' && props.node.name !== '_unknown')
+const grouped = computed(() => props.node.name !== '待整理' && props.node.name !== '_unknown')
 const selected = ref<string[]>([])
 
 // Series can share a manga. Present each GID once, in tree order.

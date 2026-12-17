@@ -178,12 +178,12 @@ it('目录打包覆盖全部作品，重复系列成员只计一次，重开窗�
   reopened.unmount()
 })
 
-it('待整理和未分组目录不提供目录打包或系列入口', async () => {
+it.each([true, false])('待整理和未分组目录不提供目录打包或系列入口，含待整理作品 %s', async populated => {
   api.resume.mockResolvedValue(page)
   api.taskProgress.mockResolvedValue({ task_id: '' })
   const children = [{ gid: 'ehv:1', name: '样本' }]
   api.loadTree.mockResolvedValue([
-    { name: '待整理', status: 'pending', children },
+    { name: '待整理', status: populated ? 'pending' : '', children: populated ? children : [] },
     { name: '_unknown', status: 'organized', children },
   ])
   const app = mount(App)
