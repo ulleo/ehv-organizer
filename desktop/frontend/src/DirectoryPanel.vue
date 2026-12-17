@@ -4,7 +4,7 @@ import type { TreeNode } from './library'
 import DirectorySeries from './DirectorySeries.vue'
 import SeriesDetection from './SeriesDetection.vue'
 import FetchTagsButton from './FetchTagsButton.vue'
-import { startOrganize } from './taskApi'
+import { startBatchPack, startOrganize } from './taskApi'
 import { useTasks } from './tasks'
 
 const tasks = useTasks()
@@ -32,7 +32,14 @@ watch(works, current => { selected.value = selected.value.filter(gid => current.
 
 <template>
   <div class="mt-4 border-t border-slate-100 pt-4 text-sm">
-    <FetchTagsButton :gids="[...works.keys()]" :disabled="!works.size" class="mb-3">刷新目录标签</FetchTagsButton>
+    <div class="mb-3 flex flex-wrap gap-2">
+      <FetchTagsButton :gids="[...works.keys()]" :disabled="!works.size">刷新目录标签</FetchTagsButton>
+      <button v-if="tasks && works.size && node.status !== 'pending' && node.name !== '_unknown'"
+              class="secondary" :disabled="tasks.running.value"
+              title="按已保存的信息打包目录内全部漫画" @click="tasks.start(() => startBatchPack([...works.keys()]))">
+        打包整个目录
+      </button>
+    </div>
     <div class="flex flex-wrap items-center gap-2">
       <span class="mr-auto text-slate-600">已选 {{ selected.length }} 本</span>
       <button v-if="tasks" class="secondary" :disabled="!works.size || tasks.running.value" @click="organize">
