@@ -1,7 +1,7 @@
 # EHV Organizer
 
 在浏览器中整理 EhViewer 下载的漫画，编辑标签和系列信息，将作品打包为 CBZ 写入 Kavita 书库。下载目录只读，请保留原文件，并把书库设在下载目录之外。
-macOS 和 Windows 的桌面版已支持只读浏览整理库，参见[桌面版构建与启动](desktop/README.md)。
+macOS 和 Windows 也可使用独立桌面版，先只读查看，再导入工作副本。参见[桌面版构建、切换与回退](desktop/README.md)。
 
 
 ## 首次安装

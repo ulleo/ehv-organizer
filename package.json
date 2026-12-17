@@ -8,6 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "build:desktop": "vue-tsc --noEmit -p desktop/frontend && vite build desktop/frontend",
+    "package:desktop": "npm run build:desktop && node desktop/package.mjs",
     "test:desktop": "vitest run --root desktop/frontend --environment jsdom"
   },
   "dependencies": {
