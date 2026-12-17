@@ -1,13 +1,17 @@
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, expect, test, vi } from 'vitest'
 import * as library from './library'
+import { reveal, revealPacked } from './settings'
+import { Clipboard } from '@wailsio/runtime'
 import LibraryBrowser from './LibraryBrowser.vue'
 
 vi.mock('./library', () => ({
   searchManga: vi.fn(), getDetail: vi.fn(), loadTree: vi.fn(),
   tagNamespaces: vi.fn(async () => []), searchTags: vi.fn(async () => []),
-  saveManga: vi.fn(), setTagManual: vi.fn(), packManga: vi.fn(),
+  saveManga: vi.fn(), setTagManual: vi.fn(), packManga: vi.fn(), visitGallery: vi.fn(),
 }))
+vi.mock('./settings', () => ({ reveal: vi.fn(), revealPacked: vi.fn() }))
+vi.mock('@wailsio/runtime', () => ({ Clipboard: { SetText: vi.fn() } }))
 
 enableAutoUnmount(afterEach)
 afterEach(() => { vi.resetAllMocks() })
@@ -408,10 +412,47 @@ test('手动新增标签撞上同名刷新时，草稿和保存结果都保留�
 
 test('从详情打开已有目录，源缺失时仍可尝试打开旧件所在目录', async () => {
   const view = await open()
-  expect(view.get('[aria-label="打开源目录"]').attributes('disabled')).toBeUndefined()
+  const header = view.get('aside header')
+  await header.get('[aria-label="打开源目录"]').trigger('click')
+  expect(reveal).toHaveBeenCalledWith(book.source_path)
+  await header.get('[aria-label="打开目标目录"]').trigger('click')
+  expect(revealPacked).toHaveBeenCalledWith(book.gid)
+  await click(view, '原站')
+  expect(library.visitGallery).toHaveBeenCalledWith(book.gid)
   await click(view, '关闭详情')
   vi.mocked(library.getDetail).mockResolvedValueOnce({ ...book, source_exists: false, status: 'organized' })
   await click(view, '原题')
   expect(view.get('[aria-label="打开源目录"]').attributes('disabled')).toBeDefined()
   expect(view.get('[aria-label="打开目标目录"]').attributes('disabled')).toBeUndefined()
+  vi.mocked(revealPacked).mockRejectedValueOnce(new Error('上次打包的目标目录已不存在'))
+  await click(view, '目标目录')
+  expect(view.get('aside header [role="alert"]').text()).toContain('目标目录已不存在')
+})
+
+test('点击整行查看未打包作品，支持复制整理后的文件名，缺少元数据时隐藏原站入口', async () => {
+  const view = await open()
+  vi.mocked(library.getDetail).mockResolvedValueOnce({ ...other, packed_path: '', has_token: false, final_title: '另一部', status: 'organized' })
+  await view.findAll('tbody tr')[1].get('td').trigger('click')
+  await flushPromises()
+  expect(view.get('aside header').text()).not.toContain('原站')
+  expect(view.get('[aria-label="打开目标目录"]').attributes('disabled')).toBeDefined()
+  await click(view, '复制文件名')
+  expect(Clipboard.SetText).toHaveBeenCalledWith('另一部.cbz')
+  expect(view.text()).toContain('已复制文件名')
+})
+
+test('从列表定位再返回同一本，刷新详情和切换作品仍保留编辑器草稿', async () => {
+  const view = await open()
+  vi.mocked(library.loadTree).mockResolvedValue([{ name: '作者', status: 'packed', children: [
+    { gid: book.gid, name: book.title, status: 'packed' },
+  ] }])
+  await click(view, '在树中定位')
+  await click(view, '漫画列表')
+  await value(view, '备注').setValue('返回列表后编辑')
+  vi.mocked(library.getDetail).mockClear()
+  await view.vm.refresh()
+  expect(library.getDetail).toHaveBeenCalledWith(book.gid)
+  await click(view, '另一册')
+  await click(view, '原题')
+  expect(value(view, '备注').element.value).toBe('返回列表后编辑')
 })

@@ -1,27 +1,40 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import type { Detail } from './library'
-import { useLibraryViews } from './editor'
+import { useLibraryViews, type Editor } from './editor'
 import { removeMember, setChapter } from './series'
 
-const props = defineProps<{ gid: string; series: Detail['series'][number]; special: boolean }>()
+const props = defineProps<{ gid: string; series: Detail['series'][number]; special: boolean; session: Editor }>()
 const { refresh } = useLibraryViews()
-const chapter = ref(props.series.chapter)
+const { chapterDrafts } = props.session
+const chapter = computed({
+  get: () => chapterDrafts.get(props.series.id) ?? props.series.chapter,
+  set(value: string) {
+    if (value === props.series.chapter) chapterDrafts.delete(props.series.id)
+    else chapterDrafts.set(props.series.id, value)
+  },
+})
 const error = ref('')
 const leaving = ref(false)
 const busy = ref(false)
 
-watch(() => props.series.chapter, (value, old) => {
-  if (chapter.value === old) chapter.value = value
-})
+function onEnter(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229 || event.repeat) return
+  event.preventDefault()
+  submit()
+}
 
 async function submit() {
+  const { id } = props.series
+  const submitted = chapter.value
+  if (busy.value || (!leaving.value && submitted === props.series.chapter)) return
   busy.value = true
   error.value = ''
   try {
-    if (leaving.value) await removeMember(props.series.id, props.gid)
-    else await setChapter(props.series.id, props.gid, chapter.value)
+    if (leaving.value) await removeMember(id, props.gid)
+    else await setChapter(id, props.gid, submitted)
     await refresh()
+    if (leaving.value || chapterDrafts.get(id) === submitted) chapterDrafts.delete(id)
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '修改系列失败，请重试。'
   } finally {
@@ -35,7 +48,7 @@ async function submit() {
     <legend class="mb-1">{{ series.name }}</legend>
     <div class="flex flex-wrap items-center gap-1 text-xs">
       <template v-if="!leaving">
-        <input v-model="chapter" :aria-label="series.name + (special ? '特典编号' : '章节')"
+        <input v-model="chapter" @keydown.enter="onEnter" :aria-label="series.name + (special ? '特典编号' : '章节')"
                :placeholder="special ? '特典编号' : '如 1、2-3'" class="w-24 flex-1 rounded-lg border border-slate-300 px-2 py-1.5">
         <button class="secondary px-2! text-xs!" :disabled="chapter === series.chapter" @click="submit">
           {{ special ? '更新编号' : '更新章节' }}
@@ -47,6 +60,9 @@ async function submit() {
         <button class="text-rose-800" @click="submit">确认退出</button>
       </template>
     </div>
+    <p v-if="!leaving && chapter !== series.chapter" class="mt-1 text-xs text-amber-800">
+      {{ special ? '特典编号' : '章节' }}需单独更新，可按 Enter 提交。
+    </p>
     <p v-if="error" role="alert" class="text-rose-800">{{ error }}</p>
   </fieldset>
 </template>

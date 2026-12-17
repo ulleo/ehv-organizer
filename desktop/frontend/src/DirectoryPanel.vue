@@ -6,23 +6,26 @@ import SeriesDetection from './SeriesDetection.vue'
 import FetchTagsButton from './FetchTagsButton.vue'
 import { startBatchPack, startOrganize } from './taskApi'
 import { useTasks } from './tasks'
+import { useLibraryViews } from './editor'
+import { states } from './status'
+import { directorySize } from './tree'
 
 const tasks = useTasks()
+const { writable } = useLibraryViews()
 const props = defineProps<{ node: TreeNode }>()
 const grouped = computed(() => props.node.name !== '待整理' && props.node.name !== '_unknown')
 const selected = ref<string[]>([])
 
-// Series can share a manga. Present each GID once, in tree order.
-const works = computed(() => {
-  const result = new Map<string, string>()
-  for (const entry of props.node.children ?? []) {
-    if (entry.gid) result.set(entry.gid, entry.name)
-    for (const child of entry.children ?? []) {
-      if (child.gid && !result.has(child.gid)) result.set(child.gid, entry.name + ' · ' + child.name)
-    }
-  }
-  return result
+const summary = computed(() => {
+  const counts = { pending: 0, organized: 0, packed: 0, error: 0 }
+  const titles = new Map<string, string>()
+  directorySize(props.node, (gid, book, parent) => {
+    if (book.status) counts[book.status]++
+    titles.set(gid, parent === props.node ? book.name : parent.name + ' · ' + book.name)
+  })
+  return { counts, titles }
 })
+const works = computed(() => summary.value.titles)
 function organize() {
   const gids = selected.value.length ? [...selected.value] : [...works.value.keys()]
   tasks?.start(() => startOrganize(gids))
@@ -32,7 +35,16 @@ watch(works, current => { selected.value = selected.value.filter(gid => current.
 </script>
 
 <template>
-  <div class="mt-4 border-t border-slate-100 pt-4 text-sm">
+  <section aria-label="目录统计" class="mt-3 text-sm text-slate-600">
+    <p>共 {{ works.size }} 本</p>
+    <dl class="mt-2 grid grid-cols-4 gap-2 text-center">
+      <div v-for="(state, key) in states" :key="key" class="rounded-lg py-2" :class="state.color">
+        <dt class="text-xs">{{ state.label }}</dt>
+        <dd class="font-semibold tabular-nums">{{ summary.counts[key] }}</dd>
+      </div>
+    </dl>
+  </section>
+  <div v-if="writable" class="mt-4 border-t border-slate-100 pt-4 text-sm">
     <div class="mb-3 flex flex-wrap gap-2">
       <FetchTagsButton :gids="[...works.keys()]" :disabled="!works.size">刷新目录标签</FetchTagsButton>
       <button v-if="tasks && works.size && grouped"

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { Clipboard } from '@wailsio/runtime'
 import { reveal, revealPacked } from './settings'
+import { visitGallery } from './library'
 import { useLibraryViews } from './editor'
 import SeriesMembership from './SeriesMembership.vue'
 import TagEditor from './TagEditor.vue'
@@ -9,8 +11,8 @@ import PackButton from './PackButton.vue'
 import FetchTagsButton from './FetchTagsButton.vue'
 import { states } from './status'
 
-const props = defineProps<{ gid: string }>()
-defineEmits<{ close: [] }>()
+const props = defineProps<{ gid: string; locate?: boolean }>()
+defineEmits<{ close: []; locate: [] }>()
 const { writable, editor } = useLibraryViews()
 const session = editor(props.gid)
 const { item, form, load, error, saving, save, dirty, feedback } = session
@@ -19,14 +21,26 @@ const fields = {
   sub_title: '子标题', category: '分类', language: '语言',
 }
 
-const directoryError = ref('')
-async function openDirectory(source?: string) {
-  directoryError.value = ''
+const actionError = ref('')
+const copied = ref('')
+async function open(action: 'source' | 'target' | 'gallery') {
+  if (!item.value) return
+  actionError.value = ''
   try {
-    if (source !== undefined) await reveal(source)
-    else await revealPacked(props.gid)
+    if (action === 'source') await reveal(item.value.source_path)
+    else if (action === 'target') await revealPacked(props.gid)
+    else await visitGallery(props.gid)
   } catch (cause) {
-    directoryError.value = cause instanceof Error ? cause.message : '无法打开目录，请核对路径。'
+    actionError.value = cause instanceof Error ? cause.message : '打开失败，请重试。'
+  }
+}
+
+async function copyName(title: string) {
+  try {
+    await Clipboard.SetText(title + '.cbz')
+    copied.value = '已复制文件名'
+  } catch {
+    copied.value = '复制失败，请手动复制。'
   }
 }
 
@@ -35,9 +49,38 @@ onMounted(load)
 
 <template>
   <aside aria-label="漫画详情" class="flex min-w-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-sm shadow-sm">
-    <header class="flex items-center justify-between border-b border-slate-100 px-5 py-2">
-      <span class="font-mono text-xs text-slate-600">{{ gid }}</span>
-      <button class="text-teal-800 hover:bg-teal-50" @click="$emit('close')">关闭详情</button>
+    <header class="shrink-0 border-b border-slate-100 px-4 py-2">
+      <div class="flex items-center gap-2">
+        <span class="truncate font-mono text-xs text-slate-600" :title="gid">{{ gid }}</span>
+        <button v-if="item?.has_token && /^ehv:\d+$/.test(gid)" class="link" title="在默认浏览器中打开原站"
+                @click="open('gallery')">
+          原站
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <path d="M6 3H3v10h10v-3M8 2h6v6M14 2 7 9" />
+          </svg>
+        </button>
+        <button class="link ml-auto" @click="$emit('close')">关闭详情</button>
+      </div>
+      <div v-if="item" class="mt-1 flex items-center gap-2">
+        <button class="secondary shortcut" aria-label="打开源目录"
+                :title="item.source_exists ? item.source_path : '源目录不存在或无法访问'"
+                :disabled="!item.source_path || !item.source_exists" @click="open('source')">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <path d="M2 15V5a1 1 0 0 1 1-1h5l2 2h7a1 1 0 0 1 1 1v1M2 16l2-7h15l-2 7z" stroke-linejoin="round"/>
+          </svg>
+          源目录
+        </button>
+        <button class="secondary shortcut" aria-label="打开目标目录" :disabled="!item.packed_path"
+                :title="item.packed_path ? '打开上次打包所在目录 · ' + item.packed_path : '尚未打包，暂无目标目录'"
+                @click="open('target')">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <path d="M2 15V5a1 1 0 0 1 1-1h5l2 2h7a1 1 0 0 1 1 1v1M2 16l2-7h15l-2 7z" stroke-linejoin="round"/>
+          </svg>
+          目标目录
+        </button>
+        <button v-if="locate" class="link ml-auto" @click="$emit('locate')">在树中定位</button>
+      </div>
+      <p v-if="actionError" role="alert" class="mt-1 max-h-16 overflow-auto text-xs text-rose-800 wrap-anywhere">{{ actionError }}</p>
     </header>
     <div v-if="error" role="alert" class="p-5 text-rose-800">{{ error }} <button class="secondary" @click="load">重试</button></div>
     <p v-if="!item && !error" class="p-5 text-slate-500" role="status">正在加载详情…</p>
@@ -47,6 +90,8 @@ onMounted(load)
         <span class="rounded-md px-2 py-1" :class="states[item.status]?.color">
           {{ states[item.status]?.label || item.status }}
         </span>
+        <span v-if="item.packed_path && item.status !== 'packed'" class="rounded-md bg-amber-50 px-2 py-1 text-amber-800"
+              :title="item.packed_path">待重打</span>
         <span v-if="item.is_special" class="rounded-md bg-violet-50 px-2 py-1 text-violet-800">特典</span>
         <span class="text-slate-600">{{ [item.category, item.language].filter(Boolean).join(' · ') }}</span>
       </div>
@@ -78,7 +123,7 @@ onMounted(load)
         <dt>系列</dt>
         <dd>
           <template v-for="series in item.series" :key="series.id">
-            <SeriesMembership v-if="writable" :gid="gid" :series="series" :special="form.is_special" />
+            <SeriesMembership v-if="writable" :session="session" :gid="gid" :series="series" :special="form.is_special" />
             <div v-else>
               {{ series.name }} <span v-if="series.label ?? series.chapter" class="text-slate-600">{{ item.is_special ? '' : 'Ch.' }}{{ series.label ?? series.chapter }}</span>
             </div>
@@ -104,24 +149,25 @@ onMounted(load)
       <TagEditor v-if="writable" :session="session" />
       <dl class="border-t border-slate-100 pt-4">
         <dt>源目录</dt>
-        <dd>
-          {{ item.source_path || '未记录' }}
-          <button v-if="item.source_path" class="text-teal-800" aria-label="打开源目录"
-                  :disabled="!item.source_exists" @click="openDirectory(item.source_path)">打开</button>
-        </dd>
+        <dd class="select-text">{{ item.source_path || '未记录' }}</dd>
         <template v-if="!writable"><dt>目标分组</dt><dd>{{ item.target_folder && item.target_folder !== '_unknown' ? item.target_folder : '未分组' }}</dd></template>
         <dt>入库路径</dt>
-        <dd>
+        <dd class="select-text">
           <p v-if="item.packed_path && item.status !== 'packed'" class="text-amber-800">上次打包位置，待重打</p>
           {{ item.packed_path || '尚未入库' }}
-          <button v-if="item.packed_path" class="text-teal-800" aria-label="打开目标目录"
-                  @click="openDirectory()">打开</button>
+          <template v-if="!item.packed_path && item.final_title">
+            <p>按标题复制 · {{ item.final_title }}.cbz</p>
+            <button class="link" title="仅复制标题加扩展名，实际打包按系列和章节命名" @click="copyName(item.final_title)">复制文件名</button>
+            <span class="text-xs text-slate-600" role="status">{{ copied }}</span>
+          </template>
         </dd>
       </dl>
-      <p v-if="directoryError" role="alert" class="text-rose-800">{{ directoryError }}</p>
     </div>
-    <footer v-if="item && writable" class="flex flex-wrap items-center gap-2 border-t border-slate-100 px-5 py-3">
-      <span role="status" class="mr-auto text-xs text-slate-600">{{ feedback }} {{ dirty && !saving ? '有未保存修改' : '' }}</span>
+    <footer v-if="item && writable" class="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-slate-100 px-3 py-2">
+      <span v-if="feedback || (dirty && !saving) || session.chapterDrafts.size" role="status"
+            class="mr-auto text-xs text-slate-600">{{ feedback }} {{ dirty && !saving ? '有未保存修改' : '' }}
+        <span v-if="session.chapterDrafts.size" class="text-amber-800">章节编号待更新</span>
+      </span>
       <FetchTagsButton :gids="[gid]" :disabled="saving" />
       <PackButton :item="item" :saving="saving" />
       <button class="primary shrink-0" :disabled="saving || !dirty" @click="save()">{{ saving ? '保存中…' : '保存修改' }}</button>
@@ -130,6 +176,19 @@ onMounted(load)
 </template>
 
 <style scoped>
+button.link, button.shortcut {
+  flex-shrink: 0;
+  gap: 0.25rem;
+  padding: 0.4rem 0.55rem;
+  font-size: 0.8125rem;
+  color: var(--color-teal-800);
+}
+button.link:hover { background: var(--color-teal-50); }
+aside { container-type: inline-size; }
+@container (width < 390px) {
+  footer :deep(button) { padding-inline: 0.65rem; }
+  footer > span { flex-basis: 100%; }
+}
 .field {
   display: block;
   width: 100%;
