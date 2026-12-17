@@ -45,6 +45,14 @@ type galleryClient struct {
 	delay  time.Duration
 }
 
+func proxyURL(value string) (*url.URL, error) {
+	proxy, err := url.Parse(value)
+	if err != nil || proxy.Hostname() == "" || !slices.Contains([]string{"http", "https", "socks5", "socks5h"}, proxy.Scheme) {
+		return nil, errors.New("代理配置无效，请检查设置中的代理地址。")
+	}
+	return proxy, nil
+}
+
 func newGalleryClient(p Paths) (*galleryClient, error) {
 	c := &galleryClient{
 		client: http.Client{
@@ -62,9 +70,9 @@ func newGalleryClient(p Paths) (*galleryClient, error) {
 		delay:  time.Duration(p.Network.Delay * float64(time.Second)),
 	}
 	if p.Network.Proxy != "" {
-		proxy, err := url.Parse(p.Network.Proxy)
-		if err != nil || proxy.Hostname() == "" || !slices.Contains([]string{"http", "https", "socks5", "socks5h"}, proxy.Scheme) {
-			return nil, errors.New("代理配置无效，请检查旧版 YAML。")
+		proxy, err := proxyURL(p.Network.Proxy)
+		if err != nil {
+			return nil, err
 		}
 		c.client.Transport = &http.Transport{Proxy: http.ProxyURL(proxy)}
 	}
@@ -73,7 +81,7 @@ func newGalleryClient(p Paths) (*galleryClient, error) {
 
 func (c *galleryClient) fetch(gid, token string) (webGallery, error) {
 	if c.cookie == "" {
-		return webGallery{}, errors.New("未配置 Cookie，请检查旧版 YAML。")
+		return webGallery{}, errors.New("未配置 Cookie，请在设置中填写。")
 	}
 	id, err := strconv.ParseUint(strings.TrimPrefix(gid, "ehv:"), 10, 64)
 	if err != nil {

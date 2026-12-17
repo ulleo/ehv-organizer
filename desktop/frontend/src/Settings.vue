@@ -20,6 +20,9 @@ function blank(mode: Setup['mode']): Setup {
 }
 
 const setup = ref(blank(props.writable ? 'save' : 'create'))
+const secrets = [['cookie', 'Cookie'], ['proxy', '代理地址']] as const
+const network = ref({ cookie: '', proxy: '', clear: { cookie: false, proxy: false } })
+const delay = ref<number | ''>('')
 const busy = ref(false)
 const error = ref('')
 
@@ -34,6 +37,8 @@ async function run(action: () => Promise<void>) {
 
 function change(mode: Setup['mode']) {
   setup.value = blank(mode)
+  network.value = { cookie: '', proxy: '', clear: { cookie: false, proxy: false } }
+  delay.value = mode === 'create' ? 1.5 : ''
   error.value = ''
   if (mode === 'save') run(async () => { setup.value.paths = await currentPaths() })
 }
@@ -55,7 +60,14 @@ function choose(field: keyof Paths | 'legacy_database' | 'legacy_config', kind: 
 
 function submit() {
   run(async () => {
-    const page = await configure(setup.value)
+    const request: Setup = { ...setup.value }
+    for (const [key] of secrets) {
+      const value = network.value[key].trim()
+      if (network.value.clear[key]) request[key] = ''
+      else if (value) request[key] = value
+    }
+    if (delay.value !== '') request.delay = delay.value
+    const page = await configure(request)
     if (setup.value.mode === 'save') emit('saved')
     else emit('opened', page)
   })
@@ -108,6 +120,22 @@ function submit() {
           <button v-if="kind === 'directory'" type="button" class="secondary" :disabled="!setup.paths[key]"
                   @click="run(() => reveal(setup.paths[key]))">打开</button>
         </div>
+        <details class="space-y-3 rounded-lg border border-slate-200 px-3 py-2 text-sm">
+          <summary class="cursor-pointer font-medium">ExHentai 网络设置</summary>
+          <p class="text-xs text-slate-600">留空保留原值。凭据保存在本机设置文件中，请勿分享该文件。</p>
+          <div v-for="[key, label] in secrets" :key="key" class="field">
+            <span>{{ label }}</span>
+            <input v-model="network[key]" :aria-label="label" type="password" autocomplete="off"
+                   :disabled="network.clear[key]" placeholder="输入新值">
+            <label class="flex items-center gap-1">
+              <input v-model="network.clear[key]" type="checkbox" :aria-label="'清除 ' + label">清除
+            </label>
+          </div>
+          <div class="field">
+            <span>延迟（秒）</span>
+            <input v-model.number="delay" type="number" min="0" step="0.1" aria-label="请求延迟（秒）" placeholder="沿用原值">
+          </div>
+        </details>
         <p class="text-sm text-slate-500">下载源和导出库只读。保存设置不会自动扫描或打包。</p>
         <p v-if="error" role="alert" class="break-words text-sm text-rose-700">{{ error }}</p>
         <footer class="flex justify-end gap-3">
@@ -123,5 +151,5 @@ function submit() {
 @reference "./style.css";
 .field { @apply flex items-center gap-2 text-sm; }
 .field > span:first-child { @apply w-20 shrink-0 text-slate-600; }
-input { @apply min-w-0 grow rounded-lg border border-slate-300 px-3 py-2 outline-teal-700 read-only:bg-slate-100; }
+input:not([type=checkbox]) { @apply min-w-0 grow rounded-lg border border-slate-300 px-3 py-2 outline-teal-700 read-only:bg-slate-100; }
 </style>
