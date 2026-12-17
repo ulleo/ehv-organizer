@@ -19,6 +19,7 @@ type Result struct {
 	Removed        int      `json:"removed"`
 	StalePacked    int      `json:"stale_packed"`
 	RestoredPacked int      `json:"restored_packed"`
+	Errors         []string `json:"errors"`
 	Warnings       []string `json:"warnings"`
 }
 
@@ -88,6 +89,7 @@ func (m *Manager) Progress(id string) (Progress, error) {
 	}
 	if p.Result != nil {
 		result := *p.Result
+		result.Errors = slices.Clone(result.Errors)
 		result.Warnings = slices.Clone(result.Warnings)
 		p.Result = &result
 	}
