@@ -335,3 +335,29 @@ func TestProtectNewGalleryBeforeChangingDownloads(t *testing.T) {
 		t.Fatal("未保留漫画链接原来的物理位置")
 	}
 }
+
+func TestOldProfileProtectsNewLinksUnderHistoricalDownloads(t *testing.T) {
+	root := t.TempDir()
+	old, active, gallery := filepath.Join(root, "old"), filepath.Join(root, "active"), filepath.Join(root, "physical")
+	for _, dir := range []string{old, active, gallery} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	galleryLink(t, gallery, filepath.Join(old, "1-book"))
+	work := filepath.Join(root, "work.db")
+	scanLibrary(t, library.Paths{Database: work, Download: active})
+	yaml := "desktop: true\npaths:\n  database: " + work + "\n  ehviewer_download: " + active + "\nprotected_sources:\n  - " + old + "\n  - " + active + "\n"
+	if err := os.WriteFile(filepath.Join(root, "profile", "desktop.yaml"), []byte(yaml), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := desktop(t, root)
+	if _, err := s.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	p := s.Settings()
+	p.Kavita = gallery
+	if _, err := s.Configure(library.Setup{Mode: "save", Paths: p}); err == nil {
+		t.Fatal("允许写入旧配置所含历史下载源的新增漫画目录")
+	}
+}
