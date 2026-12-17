@@ -3,7 +3,9 @@ package library_test
 import (
 	"database/sql"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/ulleo/ehv-organizer/desktop/internal/library"
@@ -225,6 +227,17 @@ func TestProtectOriginalDirectoryEvenIfAliasMoves(t *testing.T) {
 	}
 }
 
+func galleryLink(t *testing.T, gallery, alias string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		if out, err := exec.Command("cmd", "/D", "/C", "mklink", "/J", alias, gallery).CombinedOutput(); err != nil {
+			t.Fatalf("创建目录联接：%s %v", out, err)
+		}
+	} else if err := os.Symlink(gallery, alias); err != nil {
+		t.Skipf("无法创建目录符号链接：%v", err)
+	}
+}
+
 func TestProtectUnscannedDownloadAliases(t *testing.T) {
 	root := t.TempDir()
 	p := library.Paths{Database: filepath.Join(root, "work.db"), Download: filepath.Join(root, "download")}
@@ -234,9 +247,7 @@ func TestProtectUnscannedDownloadAliases(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Symlink(gallery, filepath.Join(p.Download, "1-book")); err != nil {
-		t.Skipf("无法创建目录符号链接：%v", err)
-	}
+	galleryLink(t, gallery, filepath.Join(p.Download, "1-book"))
 	p.Kavita = gallery
 	if _, err := desktop(t, root).Configure(library.Setup{Mode: "create", Paths: p}); err == nil {
 		t.Fatal("首次配置允许把未扫描的下载目录设为书库")
@@ -286,5 +297,41 @@ func TestRetainOverriddenLegacySourcesAfterRestart(t *testing.T) {
 		if _, err := s.Configure(library.Setup{Mode: "save", Paths: p}); err == nil {
 			t.Errorf("导入时改选的旧源在重启后未保护：%s", path)
 		}
+	}
+}
+
+func TestProtectNewGalleryBeforeChangingDownloads(t *testing.T) {
+	root := t.TempDir()
+	download := filepath.Join(root, "downloads")
+	gallery := filepath.Join(root, "physical")
+	for _, dir := range []string{download, gallery} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := desktop(t, root)
+	p := library.Paths{Database: filepath.Join(root, "work.db"), Download: download}
+	if _, err := s.Configure(library.Setup{Mode: "create", Paths: p}); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(download, "1-book")
+	galleryLink(t, gallery, alias)
+	next := library.Paths{Database: filepath.Join(gallery, "new.db"), Download: filepath.Join(root, "next")}
+	if _, err := desktop(t, root).Configure(library.Setup{Mode: "create", Paths: next}); err == nil {
+		t.Fatal("换库前未检查上一个下载根新增的漫画链接")
+	}
+	if entries, err := os.ReadDir(gallery); err != nil || len(entries) != 0 {
+		t.Fatal("换库校验前已写入源目录")
+	}
+	next.Database = filepath.Join(root, "next.db")
+	if _, err := s.Configure(library.Setup{Mode: "create", Paths: next}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(alias, filepath.Join(root, "moved")); err != nil {
+		t.Fatal(err)
+	}
+	next.Kavita = gallery
+	if _, err := desktop(t, root).Configure(library.Setup{Mode: "open", Paths: next}); err == nil {
+		t.Fatal("未保留漫画链接原来的物理位置")
 	}
 }

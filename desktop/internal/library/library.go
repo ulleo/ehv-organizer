@@ -36,6 +36,7 @@ type Manga struct {
 
 type Service struct {
 	savedSources int
+	downloads    []string
 	tasks        tasks.Manager
 	stopping     bool
 	sources      map[string]struct{}

@@ -108,6 +108,7 @@ func (s *Service) activate(p Paths, save bool, expected os.FileInfo) (*Page, err
 	if err != nil {
 		return nil, err
 	}
+	s.rememberDownloads(p.Download)
 	s.remember(p.Download, p.Export)
 	if save {
 		if err := s.saveProfile(s.settingsFile, p); err != nil {
