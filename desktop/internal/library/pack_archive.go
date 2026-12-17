@@ -49,7 +49,7 @@ func imageName(name string) bool {
 	return false
 }
 
-func writeArchive(out io.Writer, book cbz.Book, prior archivePath, result *PackResult) error {
+func writeArchive(out io.Writer, book cbz.Book, prior archivePath, result *PackResult, requirePages bool) error {
 	z := zip.NewWriter(out)
 	xml, err := z.Create("ComicInfo.xml")
 	if err != nil {
@@ -58,7 +58,7 @@ func writeArchive(out io.Writer, book cbz.Book, prior archivePath, result *PackR
 	if _, err := xml.Write(book.ComicInfo); err != nil {
 		return err
 	}
-	if err := writePayload(z, book, prior, result); err != nil {
+	if err := writePayload(z, book, prior, result, requirePages); err != nil {
 		return err
 	}
 	if result.Pages == 0 {
@@ -67,7 +67,7 @@ func writeArchive(out io.Writer, book cbz.Book, prior archivePath, result *PackR
 	return z.Close()
 }
 
-func writePayload(z *zip.Writer, book cbz.Book, prior archivePath, result *PackResult) error {
+func writePayload(z *zip.Writer, book cbz.Book, prior archivePath, result *PackResult, requirePages bool) error {
 	entries, err := os.ReadDir(book.SourcePath)
 	if err != nil && !os.IsNotExist(err) {
 		return err
@@ -89,6 +89,9 @@ func writePayload(z *zip.Writer, book cbz.Book, prior archivePath, result *PackR
 	}
 
 	// Sidecars alone must never displace the only copy of the pages.
+	if requirePages && !slices.ContainsFunc(files, imageName) {
+		return errors.New("源目录没有图片，当前书库也未找到可确认归属的 CBZ，请核对原书库或完整副本。")
+	}
 	if prior.info != nil && !slices.ContainsFunc(files, imageName) {
 		f, previous, err := prior.openOwned(book.GID, prior.rel == book.PackedPath)
 		if err != nil {

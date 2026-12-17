@@ -25,7 +25,7 @@ func archiveRootAvailable(path string) bool {
 	return err == nil || errors.Is(err, io.EOF)
 }
 
-type scanRecord struct{ gid, source, archive, status string }
+type scanRecord struct{ gid, source, archive, status, root string }
 
 func (r scanRecord) missing(lib *cbz.Library) bool {
 	if _, err := os.Lstat(r.source); r.source == "" || !os.IsNotExist(err) {
@@ -34,7 +34,7 @@ func (r scanRecord) missing(lib *cbz.Library) bool {
 	if r.archive == "" {
 		return true
 	}
-	if lib == nil {
+	if lib == nil || r.root != lib.Root() {
 		return false
 	}
 	dest, err := lib.Resolve(r.gid, r.archive)
@@ -46,7 +46,8 @@ func (r scanRecord) missing(lib *cbz.Library) bool {
 }
 
 func reconcile(tx *sql.Tx, p Paths, available bool, report tasks.Report, result *tasks.Result) error {
-	rows, err := tx.Query("SELECT gid,source_path,coalesce(packed_path,''),status FROM manga ORDER BY gid")
+	rows, err := tx.Query(`SELECT gid,source_path,coalesce(packed_path,''),status,
+		`+rootQuery+` FROM manga ORDER BY gid`, initialArchiveRoot)
 	if err != nil {
 		return err
 	}
@@ -54,7 +55,7 @@ func reconcile(tx *sql.Tx, p Paths, available bool, report tasks.Report, result 
 	var records []scanRecord
 	for rows.Next() {
 		var r scanRecord
-		if err := rows.Scan(&r.gid, &r.source, &r.archive, &r.status); err != nil {
+		if err := rows.Scan(&r.gid, &r.source, &r.archive, &r.status, &r.root); err != nil {
 			return err
 		}
 		records = append(records, r)
@@ -81,6 +82,9 @@ func reconcile(tx *sql.Tx, p Paths, available bool, report tasks.Report, result 
 			continue
 		}
 		if r.missing(lib) {
+			if err := registerArchive(tx, r.gid, ""); err != nil {
+				return err
+			}
 			for _, statement := range []string{"DELETE FROM tags WHERE manga_gid=?", "DELETE FROM manga_series WHERE manga_gid=?", "DELETE FROM manga WHERE gid=?"} {
 				if _, err := tx.Exec(statement, r.gid); err != nil {
 					return err
@@ -110,7 +114,14 @@ func reconcile(tx *sql.Tx, p Paths, available bool, report tasks.Report, result 
 			if r.archive != "" {
 				result.Warnings = append(result.Warnings, fmt.Sprintf("%s：%v，保持待重打。", r.gid, problem))
 			}
-		} else if r.status == "organized" {
+			continue
+		}
+		if r.root != lib.Root() {
+			if err := registerArchive(tx, r.gid, lib.Root()); err != nil {
+				return err
+			}
+		}
+		if r.status == "organized" {
 			if _, err := tx.Exec("UPDATE manga SET status='packed',updated_at=? WHERE gid=?", timestamp(), r.gid); err != nil {
 				return err
 			}

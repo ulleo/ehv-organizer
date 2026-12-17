@@ -18,12 +18,14 @@ func (s *Service) importCopy(req Setup, p *Paths) error {
 		return err
 	}
 	backup := p.Database + ".backup"
+	var originalRoot string
 	if req.LegacyConfig != "" {
 		legacy, err := s.Preview(req.LegacyConfig)
 		if err != nil {
 			return err
 		}
 		p.Network, p.CookieFile = legacy.Paths.Network, legacy.Paths.CookieFile
+		originalRoot = legacy.Paths.Kavita
 		if source == "" {
 			source = legacy.LegacyDatabase
 		}
@@ -68,7 +70,7 @@ func (s *Service) importCopy(req Setup, p *Paths) error {
 		return err
 	}
 	defer db.Close()
-	if err := upgrade(db, original); err != nil {
+	if err := upgrade(db, original, originalRoot); err != nil {
 		return fmt.Errorf("升级失败，已保留原库及备份：%w", err)
 	}
 	return nil
