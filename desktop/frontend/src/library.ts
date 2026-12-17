@@ -69,3 +69,19 @@ export interface TreeNode {
 export function loadTree(): Promise<TreeNode[]> {
   return Call.ByName(service + '.Tree')
 }
+
+export type Editable = Pick<Detail, 'title' | 'title_japanese' | 'final_title' | 'sub_title' | 'language' | 'category' | 'notes' | 'status'>
+
+export type TagKey = Pick<Tag, 'namespace' | 'name'>
+export interface MangaEdit extends Partial<Editable> {
+  tags?: TagKey[]
+  original_tags?: TagKey[]
+}
+
+export function setTagManual(gid: string, key: TagKey, manual: boolean): Promise<Detail> {
+  return Call.ByName(service + '.SetTagManual', gid, key, manual)
+}
+
+export function saveManga(gid: string, edit: MangaEdit): Promise<Detail> {
+  return Call.ByName(service + '.SaveManga', gid, edit)
+}

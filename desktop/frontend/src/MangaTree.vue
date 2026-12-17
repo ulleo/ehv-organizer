@@ -3,21 +3,39 @@ import { onMounted, ref } from 'vue'
 import { loadTree, type TreeNode } from './library'
 import MangaDetail from './MangaDetail.vue'
 import TreeBranch from './TreeBranch.vue'
+import { useLibraryViews } from './editor'
 import { states } from './status'
 
 const roots = ref<TreeNode[]>()
 const selected = ref<TreeNode>()
 const error = ref('')
 
-async function load() {
-  error.value = ''
-  try {
-    roots.value = await loadTree()
-  } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : '无法加载目录树。'
+let revision = 0
+
+function findCurrent(nodes: TreeNode[], previous: TreeNode): TreeNode | undefined {
+  for (const node of nodes) {
+    if (previous.gid ? node.gid === previous.gid
+      : previous.series_id ? node.series_id === previous.series_id
+        : !node.series_id && !node.gid && node.name === previous.name) return node
+    const found = findCurrent(node.children ?? [], previous)
+    if (found) return found
   }
 }
 
+async function load() {
+  const current = ++revision
+  error.value = ''
+  try {
+    const nodes = await loadTree()
+    if (current !== revision) return
+    roots.value = nodes
+    if (selected.value) selected.value = findCurrent(nodes, selected.value)
+  } catch (cause) {
+    if (current === revision) error.value = cause instanceof Error ? cause.message : '无法加载目录树。'
+  }
+}
+
+useLibraryViews().registerTree(load)
 onMounted(load)
 </script>
 
