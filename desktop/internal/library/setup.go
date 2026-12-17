@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 type Paths struct {
@@ -19,10 +20,15 @@ type Paths struct {
 }
 
 type Setup struct {
-	LegacyConfig   string `json:"legacy_config"`
-	LegacyDatabase string `json:"legacy_database"`
-	Mode           string `json:"mode"`
-	Paths          Paths  `json:"paths"`
+	// Omitted fields preserve imported or saved values. An explicit
+	// empty string clears the credential, including a legacy file fallback.
+	Cookie         *string  `json:"cookie,omitempty"`
+	Proxy          *string  `json:"proxy,omitempty"`
+	Delay          *float64 `json:"delay,omitempty"`
+	LegacyConfig   string   `json:"legacy_config"`
+	LegacyDatabase string   `json:"legacy_database"`
+	Mode           string   `json:"mode"`
+	Paths          Paths    `json:"paths"`
 }
 
 func NewDesktop(chooseFile func() (string, error), settingsFile string) *Service {
@@ -45,6 +51,14 @@ func (s *Service) Configure(req Setup) (*Page, error) {
 	}
 	if err := s.validatePaths(p); err != nil {
 		return nil, err
+	}
+	if req.Delay != nil && *req.Delay < 0 {
+		return nil, errors.New("请求延迟不能为负数。")
+	}
+	if req.Proxy != nil && strings.TrimSpace(*req.Proxy) != "" {
+		if _, err := proxyURL(strings.TrimSpace(*req.Proxy)); err != nil {
+			return nil, err
+		}
 	}
 	var expected os.FileInfo
 	switch req.Mode {
@@ -76,6 +90,15 @@ func (s *Service) Configure(req Setup) (*Page, error) {
 		}
 	default:
 		return nil, errors.New("请选择工作库操作。")
+	}
+	if req.Cookie != nil {
+		p.Network.Cookie, p.CookieFile = strings.TrimSpace(*req.Cookie), ""
+	}
+	if req.Proxy != nil {
+		p.Network.Proxy = strings.TrimSpace(*req.Proxy)
+	}
+	if req.Delay != nil {
+		p.Network.Delay = *req.Delay
 	}
 	return s.activate(p, &saved, expected)
 }

@@ -358,3 +358,53 @@ func TestFetchTagsAcceptsCanonicalGalleryRedirect(t *testing.T) {
 		t.Fatal(d, err)
 	}
 }
+
+func TestNetworkSettingsUpdatePreserveAndClearWithoutEcho(t *testing.T) {
+	s, p := fetchLibrary(t, library.Network{})
+	cookie, proxy := rand.Text(), "http://"+rand.Text()+"@localhost:7890"
+	update := func(fields map[string]any) {
+		t.Helper()
+		fields["mode"], fields["paths"] = "save", s.Settings()
+		input, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var req library.Setup
+		if err := json.Unmarshal(input, &req); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Configure(req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	update(map[string]any{"cookie": cookie, "proxy": proxy, "delay": 2.5})
+	s = desktop(t, filepath.Dir(p.Database))
+	if _, err := s.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	paths := s.Settings()
+	payload, err := json.Marshal(paths)
+	if err != nil || bytes.Contains(payload, []byte(cookie)) || bytes.Contains(payload, []byte(proxy)) {
+		t.Fatal("网络配置泄漏")
+	}
+	if paths.Network.Cookie != cookie || paths.Network.Proxy != proxy || paths.Network.Delay != 2.5 {
+		t.Fatal("未保存网络设置")
+	}
+	update(map[string]any{"proxy": "", "delay": 0})
+	if s.Settings().Network.Proxy != "" || s.Settings().Network.Delay != 0 {
+		t.Fatal("未清除代理或延迟")
+	}
+	simulateWebsite(t, func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get("Cookie") != cookie {
+			return webPage(403, "")
+		}
+		return webPage(200, `<div id="gd2"><h1 id="gn">标题</h1></div>`)
+	})
+	if got := fetchTags(t, s, []string{"ehv:1"}); got.Result.Fetched != 1 {
+		t.Fatal(got.Result)
+	}
+	update(map[string]any{"cookie": ""})
+	if got := fetchTags(t, s, []string{"ehv:1"}); got.Result.Skipped != 1 || !strings.Contains(strings.Join(got.Result.Warnings, " "), "Cookie") {
+		t.Fatal(got.Result)
+	}
+}

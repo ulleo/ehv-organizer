@@ -10,6 +10,9 @@ export interface Paths {
 }
 
 export interface Setup {
+  cookie?: string
+  proxy?: string
+  delay?: number
   mode: 'create' | 'import' | 'open' | 'save'
   legacy_config: string
   legacy_database: string
