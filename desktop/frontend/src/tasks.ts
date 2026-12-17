@@ -1,4 +1,4 @@
-import { inject, onMounted, onUnmounted, provide, ref, type InjectionKey } from 'vue'
+import { inject, onUnmounted, provide, ref, type InjectionKey } from 'vue'
 import { taskProgress, taskSeen, type TaskProgress } from './taskApi'
 
 const key: InjectionKey<ReturnType<typeof provideTasks>> = Symbol('tasks')
@@ -55,12 +55,19 @@ export function provideTasks(refresh: () => void) {
     }
   }
 
-  onMounted(() => track('', generation))
+  function restoreTasks(writable: boolean) {
+    generation++
+    clearTimeout(timer)
+    progress.value = undefined
+    error.value = ''
+    running.value = false
+    if (writable) void track('', generation)
+  }
   onUnmounted(() => {
     generation++
     clearTimeout(timer)
   })
-  const tasks = { start, progress, running, error }
+  const tasks = { restoreTasks, start, progress, running, error }
   provide(key, tasks)
   return tasks
 }

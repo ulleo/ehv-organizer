@@ -107,3 +107,12 @@ func (m *Manager) Seen(id string) bool {
 }
 
 func (m *Manager) Wait() { m.workers.Wait() }
+
+// Restore replaces the old library's progress after its writer released
+// the service lock. Wait for the final in-memory notification as well.
+func (m *Manager) Restore(p Progress) {
+	m.Wait()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.current, m.recent = p, nil
+}
