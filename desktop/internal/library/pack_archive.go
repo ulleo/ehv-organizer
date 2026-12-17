@@ -33,12 +33,26 @@ func natural(a, b string) int {
 			return cmp.Compare(a, b)
 		}
 		x, y := strings.TrimLeftFunc(a, unicode.IsDigit), strings.TrimLeftFunc(b, unicode.IsDigit)
-		m, n := strings.TrimLeft(a[:len(a)-len(x)], "0"), strings.TrimLeft(b[:len(b)-len(y)], "0")
+		m, n := decimal(a[:len(a)-len(x)]), decimal(b[:len(b)-len(y)])
 		if c := cmp.Or(cmp.Compare(len(m), len(n)), cmp.Compare(m, n)); c != 0 {
 			return c
 		}
 		a, b = x, y
 	}
+}
+
+// Unicode Nd runs are one or more contiguous sets of ten digits.
+func decimal(digits string) string {
+	return strings.TrimLeft(strings.Map(func(r rune) rune {
+		if r <= '9' {
+			return r
+		}
+		start := r
+		for unicode.IsDigit(start - 1) {
+			start--
+		}
+		return '0' + (r-start)%10
+	}, digits), "0")
 }
 
 func imageName(name string) bool {

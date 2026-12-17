@@ -322,3 +322,36 @@ func TestPackRejectedDuringActiveScan(t *testing.T) {
 		t.Fatal("后台任务期间意外打包")
 	}
 }
+
+func TestPackSortsMixedDecimalWidths(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "42-Book")
+	if err := os.Mkdir(src, 0700); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"２.jpg", "٠٣.jpg", "10.jpg", "１２.jpg"}
+	for _, name := range want {
+		if err := os.WriteFile(filepath.Join(src, name), []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, p := packSetup(t)
+	editPack(t, s, "UPDATE manga SET source_path=?", src)
+	r, err := s.Pack("ehv:42")
+	if err != nil {
+		t.Fatal(err)
+	}
+	z, err := zip.OpenReader(filepath.Join(p.Kavita, r.Path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer z.Close()
+	if len(z.File) != len(want)+1 {
+		t.Fatal(z.File)
+	}
+	for i, name := range want {
+		if got := z.File[i+1].Name; got != name {
+			t.Errorf("第 %d 页是 %s，应为 %s", i+1, got, name)
+		}
+	}
+}
