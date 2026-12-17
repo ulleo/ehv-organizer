@@ -29,6 +29,9 @@ const { progress, error, running } = useTasks()!
         <p v-else class="text-teal-800">
           扫描 {{ progress.result.total }} 本 · 新增 {{ progress.result.new }} · 更新 {{ progress.result.updated }}
           · 清理 {{ progress.result.removed }} · 待重打 {{ progress.result.stale_packed }} · 恢复已入库 {{ progress.result.restored_packed }}
+          <strong v-if="progress.result.source_conflicts" class="text-amber-900">
+            · 因来源冲突跳过 {{ progress.result.source_conflicts }} 本，展开提示查看目录
+          </strong>
         </p>
         <details v-if="progress.result.errors?.length" class="mt-1 text-rose-800">
           <summary class="cursor-pointer">查看 {{ progress.result.errors.length }} 条失败原因</summary>
@@ -38,7 +41,8 @@ const { progress, error, running } = useTasks()!
         </details>
         <details v-if="progress.result.warnings?.length" class="mt-1 text-amber-900">
           <summary class="cursor-pointer">查看 {{ progress.result.warnings.length }} 条{{ progress.phase === 'packing' ? '警告' : '提示' }}</summary>
-          <ul class="max-h-24 overflow-auto text-xs leading-5 wrap-anywhere">
+          <ul class="max-h-24 overflow-auto text-xs leading-5 wrap-anywhere"
+              :class="{ 'whitespace-pre-wrap': progress.result.source_conflicts }">
             <li v-for="(warning, i) in progress.result.warnings" :key="i">{{ warning }}</li>
           </ul>
         </details>

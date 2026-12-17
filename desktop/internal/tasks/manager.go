@@ -9,18 +9,19 @@ import (
 )
 
 type Result struct {
-	Fetched        int      `json:"fetched"`
-	Skipped        int      `json:"skipped"`
-	Total          int      `json:"total"`
-	Success        int      `json:"success"`
-	Failed         int      `json:"failed"`
-	New            int      `json:"new"`
-	Updated        int      `json:"updated"`
-	Removed        int      `json:"removed"`
-	StalePacked    int      `json:"stale_packed"`
-	RestoredPacked int      `json:"restored_packed"`
-	Errors         []string `json:"errors"`
-	Warnings       []string `json:"warnings"`
+	Fetched         int      `json:"fetched"`
+	Skipped         int      `json:"skipped"`
+	Total           int      `json:"total"`
+	Success         int      `json:"success"`
+	Failed          int      `json:"failed"`
+	New             int      `json:"new"`
+	Updated         int      `json:"updated"`
+	Removed         int      `json:"removed"`
+	StalePacked     int      `json:"stale_packed"`
+	RestoredPacked  int      `json:"restored_packed"`
+	SourceConflicts int      `json:"source_conflicts,omitempty"`
+	Errors          []string `json:"errors"`
+	Warnings        []string `json:"warnings"`
 }
 
 type Progress struct {

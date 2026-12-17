@@ -12,6 +12,7 @@ export interface TaskResult {
   removed: number
   stale_packed: number
   restored_packed: number
+  source_conflicts?: number
   errors: string[] | null
   warnings: string[] | null
 }

@@ -45,7 +45,7 @@ func (r scanRecord) missing(lib *cbz.Library) bool {
 	return os.IsNotExist(err)
 }
 
-func reconcile(tx *sql.Tx, p Paths, available bool, report tasks.Report, result *tasks.Result) error {
+func reconcile(tx *sql.Tx, p Paths, available bool, conflicts map[string]bool, report tasks.Report, result *tasks.Result) error {
 	rows, err := tx.Query(`SELECT gid,source_path,coalesce(packed_path,''),status,
 		`+rootQuery+` FROM manga ORDER BY gid`, initialArchiveRoot)
 	if err != nil {
@@ -58,7 +58,10 @@ func reconcile(tx *sql.Tx, p Paths, available bool, report tasks.Report, result 
 		if err := rows.Scan(&r.gid, &r.source, &r.archive, &r.status, &r.root); err != nil {
 			return err
 		}
-		records = append(records, r)
+		// A skipped source must not be pruned or have its archive status changed.
+		if !conflicts[r.gid] {
+			records = append(records, r)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return err

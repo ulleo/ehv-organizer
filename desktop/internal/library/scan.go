@@ -28,7 +28,6 @@ func (s *Service) scanFolders(p Paths, result *tasks.Result) ([]scanFolder, erro
 	}
 	var folders []scanFolder
 	var aliases []string
-	seen := make(map[string]bool)
 	for _, entry := range entries {
 		path := filepath.Join(p.Download, entry.Name())
 		info, err := os.Stat(path)
@@ -47,10 +46,6 @@ func (s *Service) scanFolders(p Paths, result *tasks.Result) ([]scanFolder, erro
 			continue
 		}
 		gid := "ehv:" + match[1]
-		if seen[gid] {
-			return nil, fmt.Errorf("%s 对应多个下载目录，请先确认来源。", gid)
-		}
-		seen[gid] = true
 		folders = append(folders, scanFolder{gid, strings.TrimPrefix(entry.Name(), match[0]), path})
 	}
 	// A directory link may point outside the protected download root. Check
@@ -72,6 +67,35 @@ func (s *Service) scanFolders(p Paths, result *tasks.Result) ([]scanFolder, erro
 	return folders, nil
 }
 
+// os.ReadDir sorts by name, so all candidates for one "<gid>-" prefix
+// are adjacent. Exclude the entire group before importing even its first row.
+func skipConflicts(folders []scanFolder, result *tasks.Result) ([]scanFolder, map[string]bool) {
+	unique := folders[:0]
+	conflicts := make(map[string]bool)
+	var warnings []string
+	for len(folders) > 0 {
+		gid := folders[0].gid
+		n := 1
+		for n < len(folders) && folders[n].gid == gid {
+			n++
+		}
+		if n == 1 {
+			unique = append(unique, folders[0])
+		} else {
+			conflicts[gid] = true
+			paths := make([]string, n)
+			for i, f := range folders[:n] {
+				paths[i] = f.path
+			}
+			warnings = append(warnings, fmt.Sprintf("%s 对应多个下载目录，已跳过。请核对后重新扫描。\n%s", gid, strings.Join(paths, "\n")))
+		}
+		folders = folders[n:]
+	}
+	result.SourceConflicts = len(conflicts)
+	result.Warnings = append(warnings, result.Warnings...)
+	return unique, conflicts
+}
+
 func (s *Service) scan(db *sql.DB, p Paths, report tasks.Report) (tasks.Result, error) {
 	var result tasks.Result
 	report(0, 0, "正在读取下载源和导出库")
@@ -79,6 +103,7 @@ func (s *Service) scan(db *sql.DB, p Paths, report tasks.Report) (tasks.Result, 
 	if err != nil {
 		return result, err
 	}
+	folders, conflicts := skipConflicts(folders, &result)
 	data, err := loadExport(p.Export)
 	if err != nil {
 		return result, err
@@ -134,7 +159,7 @@ func (s *Service) scan(db *sql.DB, p Paths, report tasks.Report) (tasks.Result, 
 	if missing > 0 && data != nil {
 		result.Warnings = append(result.Warnings, fmt.Sprintf("%d 本漫画不在 EhViewer 导出库中，仅从文件夹名建档。", missing))
 	}
-	if err := reconcile(tx, p, available, report, &result); err != nil {
+	if err := reconcile(tx, p, available, conflicts, report, &result); err != nil {
 		return result, err
 	}
 	if err := tx.Commit(); err != nil {

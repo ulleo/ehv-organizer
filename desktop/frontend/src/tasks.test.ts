@@ -45,6 +45,7 @@ it('首条进度即完成时只提示一次，刷新名单与打开的详情并�
   await click(app, '离线扫描')
   expect(app.text()).toContain('一条扫描提示')
   expect(app.text()).toContain('新增 1')
+  expect(app.text()).not.toContain('来源冲突')
   expect(app.get('[aria-label="仪表盘"]').text()).toMatch(/全部漫画\s*2/)
   expect(app.get<HTMLInputElement>('input[aria-label="原标题"]').element.value).toBe('导出库原标题')
   expect(app.get<HTMLTextAreaElement>('textarea[aria-label="备注"]').element.value).toBe('编辑中')
@@ -53,6 +54,25 @@ it('首条进度即完成时只提示一次，刷新名单与打开的详情并�
   await flushPromises()
   expect(reopened.text()).not.toContain('一条扫描提示')
   reopened.unmount()
+})
+
+it('扫描摘要单独统计来源冲突，展开提示可逐行核对完整目录名', async () => {
+  const conflict = `ehv:1 对应多个下载目录\n1-版本  A\n1-${'B'.repeat(100)}`
+  api.resume.mockResolvedValue(page)
+  api.taskProgress.mockResolvedValue({
+    ...completed, result: { ...completed.result, source_conflicts: 1, warnings: [conflict, '其他提示'] },
+  })
+  api.taskSeen.mockResolvedValue(true)
+  api.searchManga.mockResolvedValue(page)
+  const app = mount(App)
+  await flushPromises()
+  const bar = app.get('[aria-label="后台任务"]')
+  expect(bar.get('p').text()).toContain('因来源冲突跳过 1 本，展开提示查看目录')
+  expect(bar.get('details summary').text()).toContain('查看 2 条提示')
+  const list = bar.get('details ul')
+  expect(list.classes()).toEqual(expect.arrayContaining(['whitespace-pre-wrap', 'wrap-anywhere']))
+  expect(list.get('li').element.textContent).toBe(conflict)
+  app.unmount()
 })
 
 it('重开窗口后追踪原任务，忽略其他 ID 并显示实际失败原因', async () => {
