@@ -5,7 +5,8 @@ import type { TreeNode } from './library'
 import { getSeries, updateSeries, removeMember, deleteSeries, type Series } from './series'
 
 const props = defineProps<{ node: TreeNode; id: number }>()
-const { refresh } = useLibraryViews()
+const emit = defineEmits<{ select: [gid: string] }>()
+const { refresh, discardChapterDrafts } = useLibraryViews()
 const series = ref<Series>()
 const mode = ref<'rename' | 'delete' | 'remove'>()
 const member = ref<Series['members'][number]>()
@@ -31,8 +32,14 @@ async function confirm() {
   error.value = ''
   try {
     if (mode.value === 'rename') await updateSeries(props.id, name.value)
-    if (mode.value === 'remove' && member.value) await removeMember(props.id, member.value.gid)
-    if (mode.value === 'delete') await deleteSeries(props.id)
+    if (mode.value === 'remove' && member.value) {
+      await removeMember(props.id, member.value.gid)
+      discardChapterDrafts(props.id, member.value.gid)
+    }
+    if (mode.value === 'delete') {
+      await deleteSeries(props.id)
+      discardChapterDrafts(props.id)
+    }
     mode.value = undefined
     await refresh()
   } catch (cause) {
@@ -55,6 +62,7 @@ async function confirm() {
       <template v-else>
         <input v-if="mode === 'rename'" v-model.trim="name" aria-label="系列名称"
                class="w-full rounded-lg border border-slate-300 px-3 py-2" @keyup.esc="mode = undefined">
+        <p v-if="mode === 'rename'" class="text-xs text-amber-800">改名后，系列中已入库的作品需要重新打包。</p>
         <p v-else class="w-full wrap-anywhere">
           {{ mode === 'remove' ? '将《' + member?.title + '》移出系列？' : '删除整个系列？漫画和旧包会保留。' }}
         </p>
@@ -71,6 +79,8 @@ async function confirm() {
           {{ item.is_special ? (item.sp || '特典') : item.chapter ? 'Ch.' + item.chapter : '未编号' }}
         </span>
         <span class="flex-1 wrap-anywhere">{{ item.title }}</span>
+        <button class="shrink-0 text-teal-800" :disabled="!!mode" :aria-label="'查看 ' + item.title"
+                @click="emit('select', item.gid)">查看</button>
         <button class="shrink-0 text-rose-800" :disabled="!!mode" @click="member = item; mode = 'remove'">移出</button>
       </li>
     </ul>

@@ -34,12 +34,12 @@ function formatDate(value: string) {
           </thead>
           <tbody class="divide-y divide-slate-100">
             <tr v-for="item in data.items" :key="item.gid" class="hover:bg-teal-50/50"
-                :class="{ 'bg-teal-50': selected === item.gid }">
+                :class="{ 'bg-teal-50': selected === item.gid, 'cursor-pointer': !busy }"
+                @click="!busy && $emit('select', item.gid)">
               <td class="font-mono text-xs" :title="item.gid">{{ item.gid }}</td>
               <td>
                 <div class="flex items-center gap-2">
-                  <button class="title" :disabled="busy" :title="item.final_title || item.title" :aria-pressed="selected === item.gid"
-                          @click="$emit('select', item.gid)">
+                  <button class="title" :disabled="busy" :title="item.final_title || item.title" :aria-pressed="selected === item.gid">
                     <span class="truncate">{{ item.final_title || item.title || item.gid }}</span>
                   </button>
                   <span v-if="!item.has_token" class="shrink-0 text-xs text-orange-700" title="缺少 EhViewer 元数据">无EHV</span>

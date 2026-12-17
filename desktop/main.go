@@ -35,6 +35,8 @@ func main() {
 	books := library.NewDesktop(chooseLibrary, filepath.Join(configDir, "EHV Organizer", "desktop.yaml"))
 	files := &library.Dialogs{Library: books, Pick: choosePath, OpenFolder: func(path string) error {
 		return application.Get().Env.OpenFileManager(path, false)
+	}, OpenURL: func(address string) error {
+		return application.Get().Browser.OpenURL(address)
 	}}
 	app := application.New(application.Options{
 		Name:           "EHV Organizer",

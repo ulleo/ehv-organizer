@@ -58,6 +58,10 @@ export function getDetail(gid: string): Promise<Detail> {
   return Call.ByName(service + '.Detail', gid)
 }
 
+export function visitGallery(gid: string): Promise<void> {
+  return Call.ByName(dialogs + '.VisitGallery', gid)
+}
+
 export interface TreeNode {
   name: string
   search_titles?: string[]

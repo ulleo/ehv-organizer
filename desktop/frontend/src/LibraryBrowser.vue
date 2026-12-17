@@ -15,6 +15,7 @@ const appliedTitle = ref('')
 const tree = ref(false)
 const treeKeyword = ref('')
 const treeStatus = ref<keyof typeof states | ''>('')
+const focusGid = ref('')
 const selected = ref('')
 const busy = ref(false)
 const error = ref('')
@@ -53,10 +54,21 @@ function filter(key: keyof typeof counters) {
   status.value = key === 'total' ? '' : key
   search()
 }
+
+function showTree(gid = '') {
+  if (tree.value) return
+  focusGid.value = gid
+  tree.value = true
+}
+
+function clearTreeFilters() {
+  treeKeyword.value = ''
+  treeStatus.value = ''
+}
 </script>
 
 <template>
-  <section class="flex min-h-0 flex-1 flex-col gap-4 px-6 py-5">
+  <section class="browser flex min-h-0 flex-1 flex-col gap-4 px-6 py-5">
     <nav aria-label="仪表盘" class="grid grid-cols-5 gap-3">
       <button v-for="(item, key) in counters" :key="key" type="button"
               class="counter" :aria-pressed="!tree && key === (status || 'total')" @click="filter(key)">
@@ -67,7 +79,7 @@ function filter(key: keyof typeof counters) {
     <div class="flex items-center gap-3">
       <nav aria-label="浏览方式" class="flex rounded-lg border border-slate-200 bg-white">
         <button :class="{ primary: !tree }" :aria-pressed="!tree" @click="tree = false">漫画列表</button>
-        <button :class="{ primary: tree }" :aria-pressed="tree" @click="tree = true; selected = ''">目录树</button>
+        <button :class="{ primary: tree }" :aria-pressed="tree" @click="showTree()">目录树</button>
       </nav>
       <span v-if="!tree" class="text-sm text-slate-600" aria-live="polite">共 {{ page.total }} 本</span>
       <form v-if="!tree" role="search" class="ml-auto flex items-center gap-2" @submit.prevent="search()">
@@ -78,7 +90,7 @@ function filter(key: keyof typeof counters) {
       </form>
       <div v-else role="search" aria-label="目录树筛选" class="ml-auto flex min-w-0 items-center gap-2">
         <button v-if="treeKeyword || treeStatus" type="button" class="shrink-0 text-teal-800"
-                @click="treeKeyword = ''; treeStatus = ''">清除筛选</button>
+                @click="clearTreeFilters">清除筛选</button>
         <input v-model="treeKeyword" type="search" aria-label="搜索目录树" placeholder="搜索目录、系列或标题"
                class="min-w-0 w-60 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:outline-teal-700">
         <select v-model="treeStatus" aria-label="目录树状态"
@@ -88,14 +100,15 @@ function filter(key: keyof typeof counters) {
         </select>
       </div>
     </div>
-    <div v-if="tree" class="flex min-h-0 flex-1 gap-4">
-      <MangaTree :keyword="treeKeyword" :status="treeStatus" />
+    <div v-if="tree" class="flex min-h-0 flex-1">
+      <MangaTree :keyword="treeKeyword" :status="treeStatus" :focus-gid="focusGid" @clear-filters="clearTreeFilters" />
     </div>
     <p v-if="error" role="alert" class="text-sm text-rose-800">{{ error }}</p>
     <div v-if="!tree" class="flex min-h-0 flex-1 gap-4">
       <MangaList :key="page.page" :data="page" :busy="busy" :selected="selected"
                  @change-page="search($event, appliedTitle)" @select="selected = $event" />
-      <MangaDetail v-if="selected" :key="selected" :gid="selected" class="w-[42%]" @close="selected = ''" />
+      <MangaDetail v-if="selected" :key="selected" :gid="selected" class="w-[42%]" locate
+                   @locate="showTree(selected)" @close="selected = ''" />
     </div>
   </section>
 </template>
@@ -113,5 +126,10 @@ function filter(key: keyof typeof counters) {
 }
 .counter strong {
   background: transparent;
+}
+@media (max-height: 640px) {
+  .browser { padding-block: 0.625rem; gap: 0.625rem; }
+  .counter { padding-block: 0.375rem; }
+  .counter strong { font-size: 1rem; }
 }
 </style>

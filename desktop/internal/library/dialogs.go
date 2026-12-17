@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 
 	"github.com/ulleo/ehv-organizer/desktop/internal/cbz"
 )
@@ -13,6 +15,7 @@ type Dialogs struct {
 	Library    *Service
 	Pick       func(kind string) (string, error)
 	OpenFolder func(path string) error
+	OpenURL    func(address string) error
 }
 
 func (d *Dialogs) Select(kind string) (string, error) {
@@ -39,7 +42,7 @@ func (d *Dialogs) Reveal(value string) error {
 	}
 	info, err := os.Stat(path)
 	if err != nil || !info.IsDir() {
-		return errors.New("请选择已存在的目录。")
+		return errors.New("目录不存在或无法访问，请核对路径。")
 	}
 	return d.OpenFolder(path)
 }
@@ -69,5 +72,43 @@ func (d *Dialogs) RevealPacked(gid string) error {
 	if err != nil {
 		return err
 	}
-	return d.Reveal(filepath.Dir(path))
+	parent := filepath.Dir(path)
+	if info, err := os.Stat(parent); err != nil || !info.IsDir() {
+		return errors.New("上次打包的目标目录不存在或无法访问。请核对书库位置，或重新打包后再打开。")
+	}
+	return d.OpenFolder(parent)
+}
+
+var galleryID = regexp.MustCompile(`^ehv:[0-9]+$`)
+var galleryToken = regexp.MustCompile(`^[A-Za-z0-9]+$`)
+
+// Build the URL only on an explicit click. Never expose the stored token to
+// the WebView or open a URL supplied by the imported database.
+func (d *Dialogs) VisitGallery(gid string) error {
+	if !galleryID.MatchString(gid) {
+		return errors.New("漫画编号无效。")
+	}
+	address, err := d.Library.galleryAddress(gid)
+	if err != nil {
+		return err
+	}
+	if err := d.OpenURL(address); err != nil {
+		return errors.New("无法在默认浏览器中打开原站。")
+	}
+	return nil
+}
+
+func (s *Service) galleryAddress(gid string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	db, err := openReadOnly(s.path)
+	if err != nil {
+		return "", err
+	}
+	defer db.Close()
+	var token string
+	if err := db.QueryRow("SELECT coalesce(token,'') FROM manga WHERE gid=?", gid).Scan(&token); err != nil || !galleryToken.MatchString(token) {
+		return "", errors.New("缺少有效的 EhViewer 元数据，请核对导出库并重新扫描。")
+	}
+	return "https://exhentai.org/g/" + strings.TrimPrefix(gid, "ehv:") + "/" + token, nil
 }

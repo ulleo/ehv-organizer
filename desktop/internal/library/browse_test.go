@@ -2,12 +2,41 @@ package library_test
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ulleo/ehv-organizer/desktop/internal/library"
 )
+
+func TestVisitGalleryUsesKnownSiteAndSavedCredentialsOnly(t *testing.T) {
+	books := openBrowsingSample(t, `
+      INSERT INTO manga (gid,token,title,status,updated_at) VALUES
+        ('ehv:1','abc123','春','packed','2026-01-01'),
+        ('ehv:2',NULL,'夏','organized','2026-01-01'),
+        ('ehv:3','../other','秋','pending','2026-01-01'),
+        ('other:4','abc123','冬','pending','2026-01-01');`)
+	var opened string
+	dialogs := library.Dialogs{Library: books, OpenURL: func(address string) error {
+		opened = address
+		return nil
+	}}
+	if err := dialogs.VisitGallery("ehv:1"); err != nil || opened != "https://exhentai.org/g/1/abc123" {
+		t.Fatal(opened, err)
+	}
+	opened = ""
+	for _, gid := range []string{"ehv:2", "ehv:3", "other:4", "ehv:404"} {
+		if err := dialogs.VisitGallery(gid); err == nil || opened != "" {
+			t.Fatalf("未校验源站地址 %s", gid)
+		}
+	}
+	dialogs.OpenURL = func(address string) error { return errors.New(address) }
+	if err := dialogs.VisitGallery("ehv:1"); err == nil || strings.Contains(err.Error(), "abc123") {
+		t.Fatal("不应将源站链接回传给界面")
+	}
+}
 
 func TestSearchBothTitlesAndKeepLibraryCounts(t *testing.T) {
 	path := database(t, schema+`;

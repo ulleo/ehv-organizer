@@ -1,4 +1,4 @@
-import { computed, inject, onUnmounted, provide, ref, type InjectionKey } from 'vue'
+import { computed, inject, onUnmounted, provide, reactive, ref, type InjectionKey } from 'vue'
 import { getDetail, saveManga, setTagManual, type Detail, type Editable, type MangaEdit, type Tag, type TagSuggestion } from './library'
 
 const keys = ['is_special', 'title', 'title_japanese', 'final_title', 'sub_title', 'category', 'language', 'notes', 'status'] as const
@@ -63,6 +63,8 @@ function createEditor(gid: string, changed: () => void) {
   const feedback = ref('')
   const namespace = ref('')
   const name = ref('')
+  // Chapters are saved separately from the manga fields and tags.
+  const chapterDrafts = reactive(new Map<number, string>())
   const submitting = ref<TagChanges>(new Map())
   const edits = ref<TagChanges>(new Map())
   const baselineTags = computed(() => applyTags(item.value?.tags ?? [], submitting.value))
@@ -82,6 +84,10 @@ function createEditor(gid: string, changed: () => void) {
     }
     // A membership change can invalidate even an unsaved special flag.
     if (!next.series.length) fields.is_special = false
+    for (const [id, chapter] of chapterDrafts) {
+      const series = next.series.find(s => s.id === id)
+      if (!series || series.chapter === chapter) chapterDrafts.delete(id)
+    }
     form.value = fields
     item.value = next
   }
@@ -163,13 +169,14 @@ function createEditor(gid: string, changed: () => void) {
     }
   }
 
-  return { item, form, load, error, saving, save, dirty, feedback, tags, editTag, addTag, namespace, name }
+  return { item, form, load, error, saving, save, dirty, feedback, tags, editTag, addTag, namespace, name, chapterDrafts }
 }
 
 export type Editor = ReturnType<typeof createEditor>
 const viewsKey: InjectionKey<{
   writable: boolean
   editor: (gid: string) => Editor
+  discardChapterDrafts: (seriesId: number, gid?: string) => void
   refresh: () => Promise<void>
   registerTree: (load: () => Promise<void>) => void
 }> = Symbol('library')
@@ -177,11 +184,11 @@ const viewsKey: InjectionKey<{
 export function provideLibraryViews(writable: boolean, reloadPage: () => Promise<void>) {
   // App remounts LibraryBrowser when switching databases.
   const drafts = new Map<string, Editor>()
-  let active: Editor | undefined
+  let active: { session: Editor } | undefined
   let reloadTree: (() => Promise<void>) | undefined
 
   async function refresh(detail = true) {
-    await Promise.all([reloadPage(), reloadTree?.(), detail && active?.load()])
+    await Promise.all([reloadPage(), reloadTree?.(), detail && active?.session.load()])
   }
 
   function registerTree(load: () => Promise<void>) {
@@ -189,19 +196,33 @@ export function provideLibraryViews(writable: boolean, reloadPage: () => Promise
     onUnmounted(() => { reloadTree = undefined })
   }
 
+  function releaseIfClean(gid: string, session: Editor) {
+    if (session === active?.session || session.saving.value || session.dirty.value) return
+    if (!session.name.value && !session.chapterDrafts.size) drafts.delete(gid)
+  }
+
+  function discardChapterDrafts(seriesId: number, gid?: string) {
+    for (const [key, session] of drafts) {
+      if (gid !== undefined && key !== gid) continue
+      if (session.chapterDrafts.delete(seriesId)) releaseIfClean(key, session)
+    }
+  }
+
   function editor(gid: string) {
     // A save already returns the confirmed detail inside its transaction.
     const session = drafts.get(gid) ?? createEditor(gid, () => refresh(false))
     drafts.set(gid, session)
-    active = session
+    // The tree and list can mount the same editor before the old view unmounts.
+    const view = { session }
+    active = view
     onUnmounted(() => {
-      if (active === session) active = undefined
-      if (!session.saving.value && !session.dirty.value && !session.name.value) drafts.delete(gid)
+      if (active === view) active = undefined
+      releaseIfClean(gid, session)
     })
     return session
   }
 
-  const views = { writable, editor, registerTree, refresh: () => refresh() }
+  const views = { writable, editor, discardChapterDrafts, registerTree, refresh: () => refresh() }
   provide(viewsKey, views)
   return views
 }

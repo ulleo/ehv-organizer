@@ -1,6 +1,18 @@
+<script lang="ts">
+// Keep the last width across view switches even when storage is unavailable.
+const widthKey = 'ehv-tree-percent'
+const defaultWidth = 46
+let lastWidth = defaultWidth
+try {
+  const saved = Number(window.localStorage.getItem(widthKey))
+  if (saved >= 34 && saved <= 56) lastWidth = saved
+} catch { /* Storage is optional. */ }
+</script>
+
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { loadTree, moveToFolder, type TreeNode } from './library'
+import { addMembers } from './series'
 import SeriesPanel from './SeriesPanel.vue'
 import DirectoryPanel from './DirectoryPanel.vue'
 import MangaDetail from './MangaDetail.vue'
@@ -9,9 +21,26 @@ import { useLibraryViews } from './editor'
 import { useTasks } from './tasks'
 import { states } from './status'
 
-const props = defineProps<{ keyword: string; status: TreeNode['status'] }>()
+const props = defineProps<{ keyword: string; status: TreeNode['status']; focusGid?: string }>()
+const emit = defineEmits<{ clearFilters: [] }>()
 const roots = shallowRef<TreeNode[]>()
 const selected = shallowRef<TreeNode>()
+const tree = ref<HTMLElement>()
+const width = ref(lastWidth)
+
+function resize(event: PointerEvent) {
+  const handle = event.currentTarget as HTMLElement
+  if (!handle.hasPointerCapture(event.pointerId)) return
+  const { left, width: total } = handle.parentElement!.getBoundingClientRect()
+  width.value = Math.min(56, Math.max(34, Math.round(100 * (event.clientX - left - handle.offsetWidth / 2) / total)))
+}
+
+function rememberWidth(value: number) {
+  lastWidth = width.value = Math.min(56, Math.max(34, value))
+  try { window.localStorage.setItem(widthKey, String(width.value)) } catch { /* Keep the session value. */ }
+}
+
+const expandPath = shallowRef<TreeNode[]>()
 const error = ref('')
 
 // Filter the displayed rows only. Directory actions always use the full node.
@@ -40,14 +69,40 @@ const matches = computed(() => {
 
 let revision = 0
 
-function findCurrent(nodes: TreeNode[], previous: TreeNode): TreeNode | undefined {
+function findPath(
+  nodes: TreeNode[], match: (node: TreeNode, parent?: TreeNode) => boolean, parent?: TreeNode,
+): TreeNode[] | undefined {
   for (const node of nodes) {
-    if (previous.gid ? node.gid === previous.gid
-      : previous.series_id ? node.series_id === previous.series_id
-        : !node.series_id && !node.gid && node.name === previous.name) return node
-    const found = findCurrent(node.children ?? [], previous)
-    if (found) return found
+    if (match(node, parent)) return [node]
+    if (!node.children) continue
+    const found = findPath(node.children, match, node)
+    if (found) return [node, ...found]
   }
+}
+
+function sameNode(node: TreeNode, target: TreeNode) {
+  if (target.gid) return node.gid === target.gid
+  if (target.series_id) return node.series_id === target.series_id
+  return !node.gid && !node.series_id && node.name === target.name
+}
+
+// A series can span folders, and one book can appear in several series.
+function preferredPath(nodes: TreeNode[], match: (node: TreeNode) => boolean, within?: TreeNode) {
+  const local = within && findPath(nodes, (node, parent) => match(node) && !!parent && sameNode(parent, within))
+  return local ?? findPath(nodes, match)
+}
+
+function showManga(gid: string) {
+  const path = preferredPath(roots.value ?? [], node => node.gid === gid, selected.value)
+  if (!path) return
+  const visible = matches.value
+  if (visible && path.some(node => !visible.has(node))) emit('clearFilters')
+  expandPath.value = path
+  selected.value = path.at(-1)
+  nextTick(() => {
+    tree.value?.querySelector('[aria-current="true"]')?.scrollIntoView?.({ block: 'center' })
+    expandPath.value = undefined
+  })
 }
 
 async function load() {
@@ -56,8 +111,14 @@ async function load() {
   try {
     const nodes = await loadTree()
     if (current !== revision) return
+    const oldRoots = roots.value
     roots.value = nodes
-    if (selected.value) selected.value = findCurrent(nodes, selected.value)
+    const previous = selected.value
+    if (!oldRoots && props.focusGid) showManga(props.focusGid)
+    else if (oldRoots && previous) {
+      const parent = findPath(oldRoots, node => node === previous)?.at(-2)
+      selected.value = preferredPath(nodes, node => sameNode(node, previous), parent)?.at(-1)
+    }
   } catch (cause) {
     if (current === revision) error.value = cause instanceof Error ? cause.message : '无法加载目录树。'
   }
@@ -67,13 +128,19 @@ const { writable, registerTree, refresh } = useLibraryViews()
 const tasks = useTasks()
 const moving = ref(false)
 const moveError = ref('')
+const moveNotice = ref('')
 const movable = computed(() => writable && !moving.value && !tasks?.running.value)
 let dragging: string | undefined
+let hovered: HTMLButtonElement | undefined
+const peekFolder = ref('')
+let peekTimer: ReturnType<typeof setTimeout> | undefined
 const revealFolders = ref(false)
 let revealTimer: ReturnType<typeof setTimeout> | undefined
 
 function endDrag() {
   clearTimeout(revealTimer)
+  highlight(undefined)
+  peekFolder.value = ''
   dragging = undefined
   revealFolders.value = false
 }
@@ -81,6 +148,8 @@ function endDrag() {
 function beginDrag(event: DragEvent) {
   if (!movable.value) return
   dragging = (event.target as Element).closest('button')?.dataset.gid
+  moveError.value = ''
+  moveNotice.value = ''
   if (dragging && event.dataTransfer) {
     event.dataTransfer.effectAllowed = 'move'
     event.dataTransfer.setData('application/x-ehv-gid', dragging)
@@ -90,21 +159,50 @@ function beginDrag(event: DragEvent) {
 }
 
 function destination(event: DragEvent) {
-  if (movable.value && dragging) return (event.target as Element).closest('button')?.dataset.folder
+  if (!movable.value || !dragging) return
+  const button = (event.target as Element).closest('button')
+  if (button?.dataset.folder || button?.dataset.series) return button
+}
+
+function highlight(button?: HTMLButtonElement) {
+  if (button === hovered) return
+  clearTimeout(peekTimer)
+  hovered?.removeAttribute('data-drop-target')
+  hovered = button
+  hovered?.setAttribute('data-drop-target', '')
+  const folder = button?.dataset.folder
+  if (folder && button.getAttribute('aria-expanded') === 'false') {
+    peekTimer = setTimeout(() => { peekFolder.value = folder }, 450)
+  }
+}
+
+function dragOver(event: DragEvent) {
+  const target = destination(event)
+  highlight(target)
+  if (target) event.preventDefault()
 }
 
 async function drop(event: DragEvent) {
-  const folder = destination(event)
+  const target = destination(event)
   const gid = dragging
   endDrag()
-  if (!folder || !gid) return
+  if (!target || !gid) return
+  const { folder, series } = target.dataset
   moving.value = true
   moveError.value = ''
   try {
-    await moveToFolder(gid, folder)
+    if (series) {
+      const source = findPath(roots.value ?? [], node => node.gid === gid)?.[0]
+      if (!source || source.name === '待整理' || source.name === '_unknown') {
+        moveError.value = '请先把漫画整理到作者或社团目录，再加入系列。'
+        return
+      }
+      await addMembers(Number(series), [gid])
+      moveNotice.value = '已加入系列「' + target.title + '」，原分组保留'
+    } else if (folder) await moveToFolder(gid, folder)
     await refresh()
   } catch (cause) {
-    moveError.value = cause instanceof Error ? cause.message : '移动失败，请重试。'
+    moveError.value = cause instanceof Error ? cause.message : (series ? '加入系列失败，请重试。' : '移动失败，请重试。')
   } finally {
     moving.value = false
   }
@@ -116,30 +214,48 @@ onUnmounted(endDrag)
 </script>
 
 <template>
-  <nav aria-label="漫画目录树" class="min-w-0 flex-1 overflow-auto rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+  <nav ref="tree" id="library-tree" aria-label="漫画目录树" :style="{ width: width + '%' }"
+       class="min-w-0 shrink-0 overflow-auto rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
     <p v-if="error" role="alert" class="text-sm text-rose-800">{{ error }} <button class="secondary" @click="load">重试</button></p>
     <p v-else-if="!roots" role="status" class="text-sm text-slate-600">正在读取目录…</p>
-    <p v-if="moveError" role="alert" class="text-sm text-rose-800">{{ moveError }}</p>
+    <p v-if="moveError" role="alert" class="sticky top-0 z-10 bg-white p-2 text-sm text-rose-800">{{ moveError }}</p>
+    <p v-if="moveNotice" role="status" class="sticky top-0 z-10 bg-white p-2 text-sm text-teal-800 wrap-anywhere">{{ moveNotice }}</p>
     <p v-if="roots && !error && matches?.size === 0" role="status" class="p-3 text-center text-sm text-slate-600">没有匹配的目录或漫画</p>
     <ul v-if="roots && !error" @dragstart="beginDrag" @dragend="endDrag"
-        @dragover="destination($event) && $event.preventDefault()" @drop.prevent="drop">
-      <TreeBranch v-for="(node, index) in roots" :key="index" :movable="movable" :node="node" :selected="selected"
-                  :matches="matches" :reveal-folders="revealFolders" @select="selected = $event" />
+        @dragover="dragOver" @dragleave="highlight()" @drop.prevent="drop">
+      <TreeBranch v-for="node in roots" :key="node.name" :movable="movable" :node="node" :selected="selected"
+                  :expand-path="expandPath" :matches="matches" :reveal-folders="revealFolders"
+                  :peek="peekFolder === node.name" @select="selected = $event" />
     </ul>
   </nav>
-  <MangaDetail v-if="selected?.gid" :key="selected.gid" class="w-[52%]" :gid="selected.gid" @close="selected = undefined" />
-  <section v-else class="w-[52%] overflow-auto rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+  <div role="separator" tabindex="0" aria-label="目录树宽度" aria-orientation="vertical" aria-controls="library-tree"
+       :aria-valuenow="width" aria-valuemin="34" aria-valuemax="56" :aria-valuetext="width + '%'"
+       class="group grid w-4 shrink-0 cursor-col-resize touch-none place-items-center select-none focus-visible:outline-teal-600"
+       title="拖动调节目录树宽度，双击还原"
+       @pointerdown="($event.currentTarget as HTMLElement).setPointerCapture($event.pointerId)"
+       @pointermove="resize" @lostpointercapture="rememberWidth(width)" @dblclick="rememberWidth(defaultWidth)"
+       @keydown.left.prevent="rememberWidth(width - 2)" @keydown.right.prevent="rememberWidth(width + 2)"
+       @keydown.enter.prevent="rememberWidth(defaultWidth)">
+    <span class="h-10 w-1 rounded-full bg-slate-300 group-hover:bg-teal-600 group-focus:bg-teal-600"></span>
+  </div>
+  <MangaDetail v-if="selected?.gid" :key="selected.gid" class="flex-1" :gid="selected.gid" @close="selected = undefined" />
+  <section v-else class="min-w-0 flex-1 overflow-auto rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
     <template v-if="selected">
       <span class="text-sm text-slate-600">{{ selected.series_id ? '系列' : '目录' }}</span>
       <h2 class="mt-2 text-xl font-semibold wrap-anywhere">{{ selected.name === '_unknown' ? '未分组' : selected.name }}</h2>
-      <SeriesPanel v-if="writable && selected.series_id" :key="selected.series_id" :node="selected" :id="selected.series_id" />
-      <p v-else class="mt-3 flex items-center gap-3 text-sm text-slate-600">
-        {{ selected.children?.length ? selected.children.length + ' 项' : '暂无成员' }}
-        <span v-if="selected.status" class="rounded-md px-2 py-1 text-xs" :class="states[selected.status]?.color">
-          {{ states[selected.status]?.label }}
-        </span>
-      </p>
-      <DirectoryPanel v-if="writable && !selected.series_id" :key="selected.name" :node="selected" />
+      <DirectoryPanel v-if="!selected.series_id" :key="selected.name" :node="selected" />
+      <SeriesPanel v-else-if="writable" :key="selected.series_id" :node="selected" :id="selected.series_id" @select="showManga" />
+      <template v-else>
+        <p class="mt-3 flex items-center gap-3 text-sm text-slate-600">
+          {{ selected.children?.length ? selected.children.length + ' 本' : '暂无成员' }}
+          <span v-if="selected.status" class="rounded-md px-2 py-1 text-xs" :class="states[selected.status]?.color">
+            {{ states[selected.status]?.label }}
+          </span>
+        </p>
+        <button v-for="member in selected.children" :key="member.gid" :aria-label="'查看 ' + member.name"
+                class="mt-2 w-full justify-start! text-left wrap-anywhere text-teal-800 hover:bg-teal-50"
+                @click="member.gid && showManga(member.gid)">{{ member.name }}</button>
+      </template>
     </template>
     <p v-else class="mt-20 text-center text-sm text-slate-500">在左侧选择目录或漫画，查看详情</p>
   </section>
