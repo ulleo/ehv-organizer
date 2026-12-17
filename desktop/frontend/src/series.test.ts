@@ -8,6 +8,7 @@ vi.mock('./library', () => ({
   searchManga: vi.fn(), getDetail: vi.fn(), loadTree: vi.fn(), saveManga: vi.fn(),
 }))
 vi.mock('./series', () => ({
+  detectSeries: vi.fn(), applyDetectedSeries: vi.fn(),
   createSeries: vi.fn(), listSeries: vi.fn(), addMembers: vi.fn(), getSeries: vi.fn(),
   updateSeries: vi.fn(), deleteSeries: vi.fn(), removeMember: vi.fn(), setChapter: vi.fn(),
 }))
@@ -174,4 +175,104 @@ test('标记特典和普通章节共用编号，切换类别后刷新详情', as
   await click(view, '保存修改')
   expect(input(view, '四季特典编号').element.value).toBe('2')
   expect(view.text()).toContain('待重打')
+})
+
+const preview = {
+  token: 'sample',
+  groups: [{
+    name: '四季', target_folder: '作者',
+    members: [{ gid: 'ehv:1', title: '四季 Ch.2-3', chapter: '2-3' }],
+    candidates: [{ id: 3, name: '四季' }, { id: 8, name: '四季' }],
+  }],
+  singles: [{ gid: 'ehv:2', title: '夏', chapter: '' }],
+  skipped: [{ gid: 'ehv:3', title: '秋', chapter: '' }],
+}
+
+async function detectTree() {
+  vi.mocked(series.applyDetectedSeries).mockReset()
+  // jsdom lacks the native modal dialog API.
+  HTMLDialogElement.prototype.showModal ??= function () { this.open = true }
+  const folders: library.TreeNode[] = [{ name: '作者', status: 'packed', children: [
+    { gid: 'ehv:1', name: '四季 Ch.2-3', status: 'packed' },
+    { gid: 'ehv:2', name: '夏', status: 'pending' },
+    { name: '四季', series_id: 8, status: 'organized', children: [{ gid: 'ehv:3', name: '秋', status: 'organized' }] },
+  ] }]
+  vi.mocked(series.detectSeries).mockImplementation(async gids => ({
+    ...preview,
+    singles: preview.singles.filter(book => gids.includes(book.gid)),
+    skipped: preview.skipped.filter(book => gids.includes(book.gid)),
+  }))
+  return { view: await tree(folders), folders }
+}
+
+test('识别整目录或已选漫画，预览区分独立和已跳过的作品，取消保留勾选', async () => {
+  const { view } = await detectTree()
+  await click(view, '识别系列')
+  expect(view.get('dialog').text()).toMatch(/作者.*Ch\.2-3.*独立作品.*夏.*已在系列.*秋/)
+  await click(view, '取消')
+  await input(view, '选择四季 Ch.2-3').setValue(true)
+  await click(view, '识别系列')
+  expect(view.get('dialog').text()).not.toMatch(/夏|秋/)
+  await click(view, '取消')
+  expect(view.find('dialog').exists()).toBe(false)
+  expect(input(view, '选择四季 Ch.2-3').element.checked).toBe(true)
+})
+
+
+test('同名候选按编号选择，冲突后保留选择，成功后刷新目录', async () => {
+  const { view, folders } = await detectTree()
+  await input(view, '选择四季 Ch.2-3').setValue(true)
+  await click(view, '识别系列')
+  const select = input(view, '四季的候选系列')
+  expect(select.text()).toMatch(/#3.*#8/)
+  expect(select.element.value).toBe('')
+  await click(view, '确认应用')
+  expect(view.get('dialog').text()).toContain('请选择')
+  await select.setValue('8')
+  vi.mocked(series.applyDetectedSeries).mockRejectedValueOnce(new Error('系列预览已失效，请重新识别。'))
+  await click(view, '确认应用')
+  expect(view.get('dialog').text()).toContain('预览已失效')
+  expect(select.element.value).toBe('8')
+  await click(view, '取消')
+  await click(view, '识别系列')
+  await input(view, '四季的候选系列').setValue('8')
+  vi.mocked(series.applyDetectedSeries).mockImplementation(async (_, __, choices) => {
+    if (!('existing_id' in choices[0]) || choices[0].existing_id !== 8) throw new Error('未加入所选系列')
+    const children = folders[0].children!
+    children[2].children!.push(children.shift()!)
+    return { created: 0, linked: 1 }
+  })
+  await click(view, '确认应用')
+  expect(view.find('dialog').exists()).toBe(false)
+  expect(view.text()).toContain('已选 0 本')
+  expect(view.text()).toContain('四季 · 四季 Ch.2-3')
+  expect(view.text()).toContain('关联 1 本')
+})
+
+
+test('改名新建必须提供新名称，失败时保留草稿，可修改后重新确认', async () => {
+  const { view, folders } = await detectTree()
+  await click(view, '识别系列')
+  await input(view, '四季的候选系列').setValue('0')
+  await click(view, '确认应用')
+  expect(view.get('dialog [role="alert"]').text()).toContain('改名')
+  const name = input(view, '新系列名称')
+  await name.setValue('  ')
+  await click(view, '确认应用')
+  expect(view.get('dialog [role="alert"]').text()).toContain('名称')
+  await name.setValue('夏秋')
+  vi.mocked(series.applyDetectedSeries).mockRejectedValueOnce(new Error('该目录下已有同名系列。'))
+  await click(view, '确认应用')
+  expect(view.get('dialog [role="alert"]').text()).toContain('同名系列')
+  expect(name.element.value).toBe('夏秋')
+  await name.setValue('  春夏  ')
+  vi.mocked(series.applyDetectedSeries).mockImplementation(async (_, __, [choice]) => {
+    if (!('new_name' in choice)) throw new Error('应新建系列')
+    folders[0].children!.push({ name: choice.new_name, series_id: 9, status: 'organized' })
+    return { created: 1, linked: 1 }
+  })
+  await click(view, '确认应用')
+  expect(view.find('dialog').exists()).toBe(false)
+  expect(view.get('[aria-label="漫画目录树"]').text()).toContain('春夏')
+  expect(view.text()).toContain('已创建 1 个系列')
 })

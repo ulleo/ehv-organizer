@@ -58,3 +58,31 @@ export function deleteSeries(id: number): Promise<void> {
 export function setChapter(id: number, gid: string, chapter: string): Promise<void> {
   return Call.ByName(service + '.ReorderSeries', id, [{ gid, chapter }])
 }
+
+interface DetectedMember {
+  gid: string
+  title: string
+  chapter: string
+}
+
+export interface SeriesPreview {
+  token: string
+  groups: {
+    name: string
+    target_folder: string
+    members: DetectedMember[]
+    candidates: { id: number; name: string }[]
+  }[]
+  singles: DetectedMember[]
+  skipped: DetectedMember[]
+}
+
+export function detectSeries(gids: string[]): Promise<SeriesPreview> {
+  return Call.ByName(service + '.DetectSeries', gids)
+}
+
+type SeriesChoice = { existing_id: number } | { new_name: string }
+
+export function applyDetectedSeries(gids: string[], token: string, choices: SeriesChoice[]): Promise<{ created: number; linked: number }> {
+  return Call.ByName(service + '.ApplyDetectedSeries', gids, token, choices)
+}

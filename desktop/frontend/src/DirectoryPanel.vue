@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import type { TreeNode } from './library'
 import DirectorySeries from './DirectorySeries.vue'
+import SeriesDetection from './SeriesDetection.vue'
 
 const props = defineProps<{ node: TreeNode }>()
 const selected = ref<string[]>([])
@@ -24,6 +25,7 @@ watch(works, current => { selected.value = selected.value.filter(gid => current.
   <div class="mt-4 border-t border-slate-100 pt-4 text-sm">
     <div class="flex flex-wrap items-center gap-2">
       <span class="mr-auto text-slate-600">已选 {{ selected.length }} 本</span>
+      <SeriesDetection :gids="selected.length ? selected : [...works.keys()]" :selected="!!selected.length" @done="selected = []" />
       <button v-if="works.size" class="text-teal-800" @click="selected = selected.length ? [] : [...works.keys()]">
         {{ selected.length ? '清除选择' : '全选' }}
       </button>
