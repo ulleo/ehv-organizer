@@ -39,16 +39,14 @@ func (s *Service) Configure(req Setup) (*Page, error) {
 	if p.Database == "" {
 		return nil, errors.New("请选择工作库。")
 	}
-	if err := s.validatePaths(p); err != nil {
-		return nil, err
-	}
 	saved, err := s.savedPaths()
 	if err != nil {
 		return nil, err
 	}
-	if err := isolate([]string{p.Database, p.Database + ".backup", p.Kavita, s.settingsFile}, saved.Download, saved.Export); err != nil {
+	if err := s.validatePaths(p); err != nil {
 		return nil, err
 	}
+	var expected os.FileInfo
 	switch req.Mode {
 	case "create":
 		if err := createDatabase(p.Database); err != nil {
@@ -67,13 +65,14 @@ func (s *Service) Configure(req Setup) (*Page, error) {
 		}
 	case "save":
 		p.Network = s.current.Network
-		if p.Database != s.current.Database {
+		expected = s.identity
+		if expected == nil || p.Database != s.current.Database {
 			return nil, errors.New("只可保存当前工作库的设置。")
 		}
 	default:
 		return nil, errors.New("请选择工作库操作。")
 	}
-	return s.activate(p, true)
+	return s.activate(p, true, expected)
 }
 
 func createDatabase(path string) error {
@@ -93,17 +92,21 @@ func createDatabase(path string) error {
 	return err
 }
 
-func (s *Service) activate(p Paths, save bool) (*Page, error) {
+func (s *Service) activate(p Paths, save bool, expected os.FileInfo) (*Page, error) {
 	file, err := s.checkWorking(p)
 	if err != nil {
 		return nil, err
+	}
+	if expected != nil && !os.SameFile(expected, file) {
+		return nil, errors.New("工作库文件已替换，请重新打开。")
 	}
 	page, err := readPage(p.Database, 1)
 	if err != nil {
 		return nil, err
 	}
+	s.remember(p.Download, p.Export)
 	if save {
-		if err := saveProfile(s.settingsFile, p); err != nil {
+		if err := s.saveProfile(s.settingsFile, p); err != nil {
 			return nil, err
 		}
 	}

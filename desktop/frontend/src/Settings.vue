@@ -95,7 +95,7 @@ function submit() {
           <input v-model="setup.paths.database" required aria-label="工作库" :readonly="setup.mode === 'save'"
                  :placeholder="setup.mode === 'open' ? '已创建的桌面工作库' : '选择未占用的新文件名'">
           <button v-if="setup.mode !== 'save'" type="button" class="secondary"
-                  @click="choose('database', setup.mode === 'open' ? 'file' : 'new')">选择</button>
+                  @click="choose('database', setup.mode === 'open' ? 'file' : 'new')">{{ setup.mode === 'open' ? '选择' : '选择目录' }}</button>
         </div>
         <div v-for="[key, title, kind] of rows" :key="key" class="field">
           <span>{{ title }}</span>

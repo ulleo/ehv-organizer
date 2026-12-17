@@ -23,9 +23,6 @@ func chooseLibrary() (string, error) {
 
 func choosePath(kind string) (string, error) {
 	dialog := application.Get().Dialog
-	if kind == "new" {
-		return dialog.SaveFile().SetFilename("workspace.db").CanCreateDirectories(false).PromptForSingleSelection()
-	}
 	dir := kind == "directory"
 	return dialog.OpenFile().CanChooseDirectories(dir).CanChooseFiles(!dir).CanCreateDirectories(false).PromptForSingleSelection()
 }
