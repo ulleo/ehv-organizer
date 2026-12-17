@@ -9,6 +9,7 @@ import { useTasks } from './tasks'
 
 const tasks = useTasks()
 const props = defineProps<{ node: TreeNode }>()
+const grouped = computed(() => props.node.status !== 'pending' && props.node.name !== '_unknown')
 const selected = ref<string[]>([])
 
 // Series can share a manga. Present each GID once, in tree order.
@@ -34,7 +35,7 @@ watch(works, current => { selected.value = selected.value.filter(gid => current.
   <div class="mt-4 border-t border-slate-100 pt-4 text-sm">
     <div class="mb-3 flex flex-wrap gap-2">
       <FetchTagsButton :gids="[...works.keys()]" :disabled="!works.size">刷新目录标签</FetchTagsButton>
-      <button v-if="tasks && works.size && node.status !== 'pending' && node.name !== '_unknown'"
+      <button v-if="tasks && works.size && grouped"
               class="secondary" :disabled="tasks.running.value"
               title="按已保存的信息打包目录内全部漫画" @click="tasks.start(() => startBatchPack([...works.keys()]))">
         打包整个目录
@@ -45,12 +46,12 @@ watch(works, current => { selected.value = selected.value.filter(gid => current.
       <button v-if="tasks" class="secondary" :disabled="!works.size || tasks.running.value" @click="organize">
         {{ selected.length ? '整理所选' : '整理目录' }}
       </button>
-      <SeriesDetection :gids="selected.length ? selected : [...works.keys()]" :selected="!!selected.length" @done="selected = []" />
+      <SeriesDetection v-if="grouped" :gids="selected.length ? selected : [...works.keys()]" :selected="!!selected.length" @done="selected = []" />
       <button v-if="works.size" class="text-teal-800" @click="selected = selected.length ? [] : [...works.keys()]">
         {{ selected.length ? '清除选择' : '全选' }}
       </button>
     </div>
-    <DirectorySeries :folder="node.name" :gids="selected" @done="selected = []" />
+    <DirectorySeries v-if="grouped" :folder="node.name" :gids="selected" @done="selected = []" />
     <label v-for="[gid, title] in works" :key="gid" class="flex cursor-pointer items-center gap-2 border-t border-slate-100 py-3 wrap-anywhere">
       <input v-model="selected" type="checkbox" :value="gid" :aria-label="'选择' + title" class="accent-teal-700">
       {{ title }}

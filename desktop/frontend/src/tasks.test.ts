@@ -178,7 +178,7 @@ it('目录打包覆盖全部作品，重复系列成员只计一次，重开窗�
   reopened.unmount()
 })
 
-it('待整理和未分组目录不提供目录打包入口', async () => {
+it('待整理和未分组目录不提供目录打包或系列入口', async () => {
   api.resume.mockResolvedValue(page)
   api.taskProgress.mockResolvedValue({ task_id: '' })
   const children = [{ gid: 'ehv:1', name: '样本' }]
@@ -192,6 +192,8 @@ it('待整理和未分组目录不提供目录打包入口', async () => {
   for (const root of app.get('[aria-label="漫画目录树"]').findAll('button')) {
     await root.trigger('click')
     expect(app.text()).not.toContain('打包整个目录')
+    expect(app.text()).not.toContain('识别系列')
+    expect(app.text()).not.toContain('新建系列')
   }
   app.unmount()
 })
