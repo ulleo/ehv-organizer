@@ -1,0 +1,118 @@
+package library
+
+import (
+	"database/sql"
+	"errors"
+	"net/url"
+	"os"
+	"path/filepath"
+)
+
+type Paths struct {
+	Translations string  `json:"translations" yaml:"translations"`
+	CookieFile   string  `json:"cookie" yaml:"cookie"`
+	Network      Network `json:"-" yaml:"exhentai"`
+	Database     string  `json:"database" yaml:"database"`
+	Download     string  `json:"ehviewer_download" yaml:"ehviewer_download"`
+	Export       string  `json:"ehviewer_database" yaml:"ehviewer_database"`
+	Kavita       string  `json:"kavita_library" yaml:"kavita_library"`
+}
+
+type Setup struct {
+	LegacyConfig   string `json:"legacy_config"`
+	LegacyDatabase string `json:"legacy_database"`
+	Mode           string `json:"mode"`
+	Paths          Paths  `json:"paths"`
+}
+
+func NewDesktop(chooseFile func() (string, error), settingsFile string) *Service {
+	return &Service{chooseFile: chooseFile, settingsFile: settingsFile}
+}
+
+func (s *Service) Configure(req Setup) (*Page, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := req.Paths
+	if err := p.resolve(); err != nil {
+		return nil, err
+	}
+	if p.Database == "" {
+		return nil, errors.New("请选择工作库。")
+	}
+	if err := s.validatePaths(p); err != nil {
+		return nil, err
+	}
+	switch req.Mode {
+	case "create":
+		if err := createDatabase(p.Database); err != nil {
+			return nil, err
+		}
+	case "import":
+		if err := s.importCopy(req, &p); err != nil {
+			return nil, err
+		}
+	case "open":
+	case "save":
+		p.Network = s.current.Network
+		if p.Database != s.current.Database {
+			return nil, errors.New("只可保存当前工作库的设置。")
+		}
+	default:
+		return nil, errors.New("请选择工作库操作。")
+	}
+	return s.activate(p, true)
+}
+
+func createDatabase(path string) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return errors.New("无法创建工作库，请选择未占用的文件名。")
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	db, err := openWritable(path)
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec(schema)
+	db.Close()
+	if err != nil {
+		return err
+	}
+	return err
+}
+
+func (s *Service) activate(p Paths, save bool) (*Page, error) {
+	file, err := s.checkWorking(p)
+	if err != nil {
+		return nil, err
+	}
+	page, err := readPage(p.Database, 1)
+	if err != nil {
+		return nil, err
+	}
+	if save {
+		if err := saveProfile(s.settingsFile, p); err != nil {
+			return nil, err
+		}
+	}
+	s.identity = file
+	page.Writable = true
+	s.path, s.current = p.Database, p
+	return page, nil
+}
+
+func openWritable(path string) (*sql.DB, error) {
+	filename := filepath.ToSlash(path)
+	if filepath.VolumeName(path) != "" {
+		filename = "/" + filename
+	}
+	uri := url.URL{Scheme: "file", Path: filename, RawQuery: "mode=rw&_txlock=immediate&_pragma=foreign_keys(1)"}
+	db, err := sql.Open("sqlite", uri.String())
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	return db, nil
+}

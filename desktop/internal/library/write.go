@@ -1,0 +1,89 @@
+package library
+
+import (
+	"database/sql"
+	"errors"
+	"os"
+)
+
+// Write runs a single immediate transaction. A failed operation rolls back.
+func Write(s *Service, fn func(*sql.Tx, Paths) error) error {
+	return WithWritable(s, func(db *sql.DB, p Paths) error {
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err := fn(tx, p); err != nil {
+			return err
+		}
+		return tx.Commit()
+	})
+}
+
+// WithWritable keeps the active library fixed through multi-step operations
+// including post-commit cleanup. Callers use the provided paths and connection
+// without re-entering Service. Do not retain them beyond the callback.
+func WithWritable(s *Service, fn func(*sql.DB, Paths) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.current
+	if p.Database == "" || s.identity == nil {
+		return errors.New("当前为只读模式，请先打开工作库。")
+	}
+	file, err := s.checkWorking(p)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(file, s.identity) {
+		return errors.New("工作库文件已替换，请重新打开。")
+	}
+	db, err := openWritable(p.Database)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return fn(db, p)
+}
+
+func (s *Service) checkWorking(p Paths) (os.FileInfo, error) {
+	if err := s.validatePaths(p); err != nil {
+		return nil, err
+	}
+	file, err := os.Lstat(p.Database)
+	if err != nil || !file.Mode().IsRegular() || !singleLink(p.Database, file) {
+		return nil, errors.New("请选择独立的工作库文件，不能使用符号链接或硬链接。")
+	}
+	db, err := openReadOnly(p.Database)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	var id int
+	if err := db.QueryRow("PRAGMA application_id").Scan(&id); err != nil || id != 0x45485631 {
+		return nil, errors.New("这不是桌面工作库。请只读打开，或从旧库导入新副本。")
+	}
+	if err := checkSchema(db, false); err != nil {
+		return nil, err
+	}
+	rows, err := db.Query("SELECT DISTINCT source_path FROM manga WHERE source_path<>''")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var sources []string
+	for rows.Next() {
+		var source string
+		if err := rows.Scan(&source); err != nil {
+			return nil, err
+		}
+		sources = append(sources, source)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := isolate([]string{p.Database, p.Kavita, s.settingsFile}, sources...); err != nil {
+		return nil, err
+	}
+	return file, nil
+}

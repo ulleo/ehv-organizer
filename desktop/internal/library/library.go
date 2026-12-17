@@ -1,4 +1,4 @@
-// Package library provides read-only access to an existing organizer database.
+// Package library manages read-only and working organizer databases.
 package library
 
 import (
@@ -14,6 +14,7 @@ import (
 
 type Page struct {
 	Stats    Stats   `json:"stats"`
+	Writable bool    `json:"writable"`
 	Name     string  `json:"name"`
 	Total    int     `json:"total"`
 	Page     int     `json:"page"`
@@ -33,9 +34,12 @@ type Manga struct {
 }
 
 type Service struct {
-	mu         sync.Mutex
-	path       string
-	chooseFile func() (string, error)
+	identity     os.FileInfo
+	settingsFile string
+	current      Paths
+	mu           sync.Mutex
+	path         string
+	chooseFile   func() (string, error)
 }
 
 func New(chooseFile func() (string, error)) *Service {
@@ -55,6 +59,8 @@ func (s *Service) Open() (*Page, error) {
 	page, err := readPage(path, 1)
 	if err == nil {
 		s.path = path
+		s.current = Paths{}
+		s.identity = nil
 	}
 	return page, err
 }
