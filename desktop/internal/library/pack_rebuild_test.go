@@ -155,13 +155,20 @@ func TestPackRebuildBadCRC(t *testing.T) {
 			if err := os.WriteFile(path, buf.Bytes(), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if name == "ComicInfo.xml" {
-				editPack(t, s, "UPDATE manga SET status='packed'")
-				if got := scan(t, s); got.Status != "completed" || got.Result.StalePacked != 1 || !strings.Contains(strings.Join(got.Result.Warnings, " "), "CRC") {
-					t.Errorf("复扫未识别损坏的元数据 CRC=%d %v", invalid, got.Result)
-				}
+			editPack(t, s, "UPDATE manga SET status='packed'")
+			if got := scan(t, s); got.Status != "completed" || got.Result.StalePacked != 1 || !strings.Contains(strings.Join(got.Result.Warnings, " "), "CRC") {
+				t.Errorf("复扫未识别 %s 损坏的 CRC=%d %v", name, invalid, got.Result)
 			}
-			_, err := s.Pack("ehv:42")
+			editPack(t, s, "UPDATE manga SET status='packed'")
+			id, err := s.StartPackAll()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if all := awaitPack(t, s, id); all.Failed != 1 || all.Skipped != 0 {
+				t.Errorf("全库跳过损坏条目 %s CRC=%d %v", name, invalid, all)
+			}
+			editPack(t, s, "UPDATE manga SET status='packed'")
+			_, err = s.Pack("ehv:42")
 			if err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "CRC") {
 				t.Errorf("%s CRC=%d 的损坏报告 %v", name, invalid, err)
 			}
