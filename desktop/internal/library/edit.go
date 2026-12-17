@@ -170,15 +170,22 @@ func replaceTags(tx *sql.Tx, d *Detail, keys, original []TagKey) error {
 			continue
 		}
 		delete(wanted, k)
-		now := timestamp()
-		if _, err := tx.Exec(`INSERT INTO tag_definitions(namespace,name,source,created_at,updated_at)
+		if err := addManualTag(tx, d.GID, k); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func addManualTag(tx *sql.Tx, gid string, k TagKey) error {
+	now := timestamp()
+	if _, err := tx.Exec(`INSERT INTO tag_definitions(namespace,name,source,created_at,updated_at)
     VALUES(?,?,'user',?,?) ON CONFLICT(namespace,name) DO NOTHING`, k.Namespace, k.Name, now, now); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`INSERT INTO tags(manga_gid,tag_def_id,origin,created_at)
-    SELECT ?,id,'manual',? FROM tag_definitions WHERE namespace=? AND name=?`, d.GID, now, k.Namespace, k.Name); err != nil {
-			return err
-		}
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO tags(manga_gid,tag_def_id,origin,created_at)
+    SELECT ?,id,'manual',? FROM tag_definitions WHERE namespace=? AND name=?`, gid, now, k.Namespace, k.Name); err != nil {
+		return err
 	}
 	return nil
 }

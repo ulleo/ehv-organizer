@@ -12,6 +12,8 @@ type Result struct {
 	Fetched        int      `json:"fetched"`
 	Skipped        int      `json:"skipped"`
 	Total          int      `json:"total"`
+	Success        int      `json:"success"`
+	Failed         int      `json:"failed"`
 	New            int      `json:"new"`
 	Updated        int      `json:"updated"`
 	Removed        int      `json:"removed"`

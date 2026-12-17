@@ -10,16 +10,20 @@ import (
 // Write runs a single immediate transaction. A failed operation rolls back.
 func Write(s *Service, fn func(*sql.Tx, Paths) error) error {
 	return WithWritable(s, func(db *sql.DB, p Paths) error {
-		tx, err := db.Begin()
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		if err := fn(tx, p); err != nil {
-			return err
-		}
-		return tx.Commit()
+		return inTransaction(db, func(tx *sql.Tx) error { return fn(tx, p) })
 	})
+}
+
+func inTransaction(db *sql.DB, fn func(*sql.Tx) error) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // WithWritable keeps the active library fixed through multi-step operations
