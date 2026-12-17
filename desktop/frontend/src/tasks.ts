@@ -66,5 +66,5 @@ export function provideTasks(refresh: () => void) {
 }
 
 export function useTasks() {
-  return inject(key)!
+  return inject(key, undefined)
 }

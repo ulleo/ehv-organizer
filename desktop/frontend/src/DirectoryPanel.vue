@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import type { TreeNode } from './library'
 import DirectorySeries from './DirectorySeries.vue'
 import SeriesDetection from './SeriesDetection.vue'
+import FetchTagsButton from './FetchTagsButton.vue'
 
 const props = defineProps<{ node: TreeNode }>()
 const selected = ref<string[]>([])
@@ -23,6 +24,7 @@ watch(works, current => { selected.value = selected.value.filter(gid => current.
 
 <template>
   <div class="mt-4 border-t border-slate-100 pt-4 text-sm">
+    <FetchTagsButton :gids="[...works.keys()]" :disabled="!works.size" class="mb-3">刷新目录标签</FetchTagsButton>
     <div class="flex flex-wrap items-center gap-2">
       <span class="mr-auto text-slate-600">已选 {{ selected.length }} 本</span>
       <SeriesDetection :gids="selected.length ? selected : [...works.keys()]" :selected="!!selected.length" @done="selected = []" />
