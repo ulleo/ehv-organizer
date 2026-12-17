@@ -240,3 +240,58 @@ func TestPackCleanupAndAliasAfterCommit(t *testing.T) {
 		})
 	}
 }
+
+// A rename to the same path can preserve both byte length and modification time.
+func TestPackIdenticalReplacementIsStillForeign(t *testing.T) {
+	s, p := packSetup(t)
+	original := priorCBZ(t, p.Kavita, ordinary, "ehv:42")
+	editPack(t, s, "UPDATE manga SET packed_path=?,status='packed'", ordinary)
+	path := filepath.Join(p.Kavita, ordinary)
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk := library.PackStorage{Sync: func(file *os.File) error {
+		replacement := filepath.Join(p.Kavita, "replacement")
+		if err := os.WriteFile(replacement, original, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(replacement, before.ModTime(), before.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(replacement, path); err != nil {
+			t.Fatal(err)
+		}
+		return file.Sync()
+	}}
+	_, err = packWith(t, s, disk)
+	if err == nil || !bytes.Equal(original, readBytes(t, path)) {
+		t.Fatalf("覆盖了同长度、同时间戳的新文件 %v", err)
+	}
+}
+
+func TestPackCommitFailureRestoresEvenAfterOldPathAliasMoves(t *testing.T) {
+	s, p := packSetup(t)
+	old := priorCBZ(t, p.Kavita, "Real/Book.cbz", "ehv:42")
+	alias := filepath.Join(p.Kavita, "Artist")
+	if err := os.Symlink(filepath.Join(p.Kavita, "Real"), alias); err != nil {
+		t.Skip(err)
+	}
+	editPack(t, s, "UPDATE manga SET packed_path=?", ordinary)
+	disk := library.PackStorage{Commit: func(tx *sql.Tx) error {
+		if err := os.Remove(alias); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(alias, 0700); err != nil {
+			t.Fatal(err)
+		}
+		priorCBZ(t, p.Kavita, ordinary, "ehv:9")
+		tx.Rollback()
+		return errors.New("commit rejected")
+	}}
+	_, err := packWith(t, s, disk)
+	d, readErr := s.Detail("ehv:42")
+	if err == nil || readErr != nil || d.PackedPath != "Real/Book.cbz" || !bytes.Equal(readBytes(t, filepath.Join(p.Kavita, d.PackedPath)), old) {
+		t.Fatalf("恢复后应能定位原件 %v %v %v", d, readErr, err)
+	}
+}

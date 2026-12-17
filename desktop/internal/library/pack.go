@@ -3,6 +3,7 @@ package library
 import (
 	"crypto/rand"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -39,6 +40,9 @@ type packStorage struct {
 }
 
 func (disk packStorage) PackOne(db *sql.DB, p Paths, gid string) (*PackResult, error) {
+	if p.Kavita == "" {
+		return nil, errors.New("请先在设置中选择目标书库。")
+	}
 	if disk.Commit == nil {
 		disk.Commit = (*sql.Tx).Commit
 	}
@@ -82,6 +86,9 @@ func recheckPack(db *sql.DB, p Paths, gid string) error {
 
 func (disk packStorage) packBook(db *sql.DB, p Paths, gid string) (result *PackResult, err error) {
 	book, err := cbz.Load(db, gid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, errors.New("漫画不存在，请刷新整理库。")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +103,7 @@ func (disk packStorage) packBook(db *sql.DB, p Paths, gid string) (result *PackR
 	if err != nil {
 		return nil, fmt.Errorf("名称冲突，保留旧件 %s：%w", book.PackedPath, err)
 	}
-	target, err := chooseArchive(lib, book)
+	target, err := chooseArchive(lib, book, old)
 	rel, dest := target.rel, target.dest
 	if err != nil {
 		return nil, err
@@ -115,7 +122,11 @@ func (disk packStorage) packBook(db *sql.DB, p Paths, gid string) (result *PackR
 		return nil, err
 	}
 	result = &PackResult{Path: rel, Skipped: []string{}}
-	err = writeArchive(f, book, result)
+	prior := old
+	if prior.info == nil {
+		prior = target
+	}
+	err = writeArchive(f, book, prior, result)
 	if err == nil {
 		err = disk.Sync(f)
 	}
@@ -163,7 +174,7 @@ func (disk packStorage) packBook(db *sql.DB, p Paths, gid string) (result *PackR
 			return nil, fmt.Errorf("打包期间旧 CBZ 已变化，请核对后重试")
 		}
 	}
-	pub := publication{packStorage: disk, dir: dir, target: target, tmp: tmp, prepared: prepared}
+	pub := publication{packStorage: disk, dir: dir, old: old, target: target, tmp: tmp, prepared: prepared}
 	err = pub.publish()
 	if err == nil {
 		var update sql.Result

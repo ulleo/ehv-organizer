@@ -4,12 +4,13 @@ import (
 	"archive/zip"
 	"bytes"
 	"database/sql"
-	"github.com/ulleo/ehv-organizer/desktop/internal/library"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ulleo/ehv-organizer/desktop/internal/library"
 )
 
 func packSetup(t *testing.T) (*library.Service, library.Paths) {
@@ -33,6 +34,7 @@ func packSetup(t *testing.T) (*library.Service, library.Paths) {
 	editPack(t, s, "INSERT INTO manga(gid,title,source_path,target_folder,status,created_at,updated_at) VALUES('ehv:42','Book',?,'Artist','organized',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)", src)
 	return s, p
 }
+
 func editPack(t *testing.T, s *library.Service, query string, args ...any) {
 	t.Helper()
 	if err := library.Write(s, func(tx *sql.Tx, p library.Paths) error { _, err := tx.Exec(query, args...); return err }); err != nil {
@@ -223,5 +225,63 @@ func TestPackMoveOnlyAfterCommit(t *testing.T) {
 		} else if bytes.Equal(readBytes(t, path), old) {
 			t.Fatal("未更新旧包")
 		}
+	}
+}
+
+func TestPackNeedsGroupAndIsolatedLibrary(t *testing.T) {
+	s, p := packSetup(t)
+	if _, err := s.Pack("ehv:404"); err == nil || !strings.Contains(err.Error(), "不存在") {
+		t.Errorf("漫画不存在 %v", err)
+	}
+	for _, folder := range []string{"", "_unknown"} {
+		editPack(t, s, "UPDATE manga SET target_folder=?", folder)
+		if _, err := s.Pack("ehv:42"); err == nil || !strings.Contains(err.Error(), "分组") {
+			t.Fatalf("未分组 %v", err)
+		}
+	}
+	editPack(t, s, "UPDATE manga SET target_folder='Artist'")
+	blank := p
+	blank.Kavita = ""
+	if _, err := s.Configure(library.Setup{Mode: "save", Paths: blank}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pack("ehv:42"); err == nil || !strings.Contains(err.Error(), "书库") {
+		t.Errorf("未设置书库 %v", err)
+	}
+	if _, err := s.Configure(library.Setup{Mode: "save", Paths: p}); err != nil {
+		t.Fatal(err)
+	}
+	editPack(t, s, `INSERT INTO manga(gid,title,source_path,status,created_at,updated_at)
+   VALUES('ehv:1','Other',?,'organized',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`, filepath.Join(p.Kavita, "Historical"))
+	if _, err := s.Pack("ehv:42"); err == nil {
+		t.Fatal("允许写入历史下载源的上级目录")
+	}
+	if _, err := os.Stat(p.Kavita); !os.IsNotExist(err) {
+		t.Fatal("不应写入书库目录")
+	}
+}
+
+func TestPackSidecarCannotReplaceOnlyPages(t *testing.T) {
+	src := t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "notes.txt"), []byte("text"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, p := packSetup(t)
+	old := priorCBZ(t, p.Kavita, ordinary, "ehv:42")
+	editPack(t, s, "UPDATE manga SET source_path=?", src)
+	s.Pack("ehv:42")
+	z, err := zip.OpenReader(filepath.Join(p.Kavita, ordinary))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer z.Close()
+	page, err := z.Open("1.jpg")
+	if err != nil {
+		t.Fatalf("附属文件覆盖了旧包中唯一的图片 %v，旧包 %d 字节", err, len(old))
+	}
+	defer page.Close()
+	data, err := io.ReadAll(page)
+	if err != nil || string(data) != "unique" {
+		t.Fatalf("唯一的图片损坏 %q %v", data, err)
 	}
 }

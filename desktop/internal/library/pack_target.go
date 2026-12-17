@@ -25,6 +25,9 @@ func sameVersion(a, b os.FileInfo) bool {
 }
 
 func (p *archivePath) openOwned(gid string, registered bool) (*os.File, *zip.Reader, error) {
+	if p.info == nil || !p.info.Mode().IsRegular() {
+		return nil, nil, errors.New("旧件不是普通文件")
+	}
 	f, err := os.Open(p.dest)
 	if err != nil {
 		return nil, nil, err
@@ -92,17 +95,11 @@ func previousArchive(lib *cbz.Library, book cbz.Book) (archivePath, error) {
 		return archivePath{}, nil
 	}
 	dest, err := lib.Previous(book.GID, book.PackedPath)
-	if dest == "" {
-		return archivePath{}, err
-	}
-	if err != nil {
+	if dest == "" || err != nil {
 		return archivePath{}, err
 	}
 	info, err := os.Lstat(dest)
 	old := archivePath{book.PackedPath, dest, info}
-	if os.IsNotExist(err) {
-		return old, nil
-	}
 	if err != nil {
 		return archivePath{}, err
 	}
@@ -114,7 +111,7 @@ func previousArchive(lib *cbz.Library, book cbz.Book) (archivePath, error) {
 	return old, nil
 }
 
-func chooseArchive(lib *cbz.Library, book cbz.Book) (archivePath, error) {
+func chooseArchive(lib *cbz.Library, book cbz.Book, previous archivePath) (archivePath, error) {
 	names := slices.Clone(book.Candidates)
 	old := safepath.Key(strings.ReplaceAll(book.PackedPath, "\\", "/"))
 	if len(names) == 2 && safepath.Key(names[1]) == old {
@@ -131,7 +128,11 @@ func chooseArchive(lib *cbz.Library, book cbz.Book) (archivePath, error) {
 			return path, nil
 		}
 		if err == nil {
-			f, _, err := path.openOwned(book.GID, safepath.Key(rel) == old)
+			if sameVersion(info, previous.info) {
+				path.info = previous.info
+				return path, nil
+			}
+			f, _, err := path.openOwned(book.GID, false)
 			if err == nil {
 				f.Close()
 				return path, nil
