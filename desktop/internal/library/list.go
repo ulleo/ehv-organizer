@@ -1,0 +1,74 @@
+package library
+
+import (
+	"errors"
+	"path/filepath"
+)
+
+var (
+	unreadable  = errors.New("无法读取整理库，请确认文件存在并有读取权限。")
+	unsupported = errors.New("不支持此数据库结构，请选择 EHV Organizer 的整理库。")
+)
+
+type Stats struct {
+	Total     int `json:"total"`
+	Pending   int `json:"pending"`
+	Organized int `json:"organized"`
+	Packed    int `json:"packed"`
+	Error     int `json:"error"`
+}
+
+func (s *Service) Search(number int, title, status string) (*Page, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return queryPage(s.path, number, title, status)
+}
+
+func readPage(path string, number int) (*Page, error) {
+	return queryPage(path, number, "", "")
+}
+
+func queryPage(path string, number int, title, status string) (*Page, error) {
+	if number < 1 {
+		return nil, errors.New("页码必须大于零。")
+	}
+	db, err := openReadOnly(path)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+
+	page := Page{Name: filepath.Base(path), Page: number, PageSize: 20, Items: []Manga{}}
+	stats := &page.Stats
+	// instr treats %, _, and backslashes literally, like the escaped LIKE in the web app.
+	const where = `WHERE (?1 = '' OR instr(lower(title),lower(?1)) OR instr(lower(final_title),lower(?1)))
+        AND (?2 = '' OR status = ?2)`
+	err = db.QueryRow(`SELECT COUNT(*), COUNT(*) FILTER(WHERE status='pending'),
+        COUNT(*) FILTER(WHERE status='organized'), COUNT(*) FILTER(WHERE status='packed'),
+        COUNT(*) FILTER(WHERE status='error'), COUNT(*) FILTER(`+where+`) FROM manga`, title, status).
+		Scan(&stats.Total, &stats.Pending, &stats.Organized, &stats.Packed, &stats.Error, &page.Total)
+	if err != nil {
+		return nil, unsupported
+	}
+	page.Page = min(number, max(1, (page.Total+page.PageSize-1)/page.PageSize))
+	// Match the old list's insertion order when timestamps tie across page boundaries.
+	rows, err := db.Query(`SELECT gid, coalesce(token, '') <> '', title, coalesce(final_title, ''),
+        coalesce(category, ''), coalesce(language, ''), status, replace(updated_at, ' ', 'T')
+        FROM manga `+where+` ORDER BY updated_at DESC, rowid LIMIT ?3 OFFSET ?4`, title, status, page.PageSize, (page.Page-1)*page.PageSize)
+	if err != nil {
+		return nil, unsupported
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var m Manga
+		err := rows.Scan(&m.GID, &m.HasToken, &m.Title, &m.FinalTitle, &m.Category, &m.Language, &m.Status, &m.UpdatedAt)
+		if err != nil {
+			return nil, unsupported
+		}
+		page.Items = append(page.Items, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, unreadable
+	}
+	return &page, nil
+}

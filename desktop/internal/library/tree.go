@@ -1,0 +1,200 @@
+package library
+
+import (
+	"cmp"
+	"database/sql"
+	"slices"
+	"strings"
+)
+
+// A nonempty GID identifies a leaf. Empty directories have neither a GID nor a status.
+type TreeNode struct {
+	SeriesID     int  `json:"series_id,omitempty"`
+	IsSpecial    bool `json:"is_special,omitempty"`
+	chapterOrder float64
+	numbered     bool
+	Name         string      `json:"name"`
+	Status       string      `json:"status"`
+	GID          string      `json:"gid,omitempty"`
+	Ambiguous    bool        `json:"ambiguous,omitempty"`
+	Children     []*TreeNode `json:"children,omitempty"`
+}
+
+func (n *TreeNode) add(child *TreeNode) {
+	n.Children = append(n.Children, child)
+	if statusPriority(child.Status) > statusPriority(n.Status) {
+		n.Status = child.Status
+	}
+}
+
+func statusPriority(status string) int {
+	switch status {
+	case "error":
+		return 4
+	case "pending":
+		return 3
+	case "organized":
+		return 2
+	case "packed":
+		return 1
+	}
+	return 0
+}
+
+// The old tree falls back to tag names only if the saved folder is empty.
+func authorFolder(tags []Tag) string {
+	var artists, cosplayers []string
+	var group string
+	for _, t := range tags {
+		switch t.Namespace {
+		case "artist":
+			artists = append(artists, t.Name)
+		case "cosplayer":
+			cosplayers = append(cosplayers, t.Name)
+		case "group":
+			if group == "" {
+				group = t.Name
+			}
+		}
+	}
+	if len(artists) == 1 {
+		return artists[0]
+	}
+	if len(artists) == 0 && len(cosplayers) == 1 {
+		return cosplayers[0]
+	}
+	if group != "" {
+		return group
+	}
+	if len(artists) > 1 || len(cosplayers) > 1 {
+		return "多作者"
+	}
+	return "_unknown"
+}
+
+func readAuthors(db *sql.DB) (map[string][]Tag, error) {
+	rows, err := db.Query(`SELECT t.manga_gid,d.namespace,d.name
+       FROM tags t JOIN tag_definitions d ON d.id=t.tag_def_id
+       WHERE d.namespace IN ('artist','cosplayer','group') ORDER BY t.id`)
+	if err != nil {
+		return nil, unsupported
+	}
+	defer rows.Close()
+	authors := make(map[string][]Tag)
+	for rows.Next() {
+		var gid string
+		var tag Tag
+		if err := rows.Scan(&gid, &tag.Namespace, &tag.Name); err != nil {
+			return nil, unsupported
+		}
+		authors[gid] = append(authors[gid], tag)
+	}
+	if rows.Err() != nil {
+		return nil, unreadable
+	}
+	return authors, nil
+}
+
+func (s *Service) Tree() ([]*TreeNode, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	db, err := openReadOnly(s.path)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+
+	authors, err := readAuthors(db)
+	if err != nil {
+		return nil, err
+	}
+	memberships, empty, err := readTreeSeries(db)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.Query(`SELECT gid,coalesce(nullif(final_title,''),title),status,coalesce(target_folder,''),
+        coalesce(sub_title,''),is_special FROM manga ORDER BY rowid`)
+	if err != nil {
+		return nil, unsupported
+	}
+	defer rows.Close()
+
+	pending := &TreeNode{Name: "待整理"}
+	folders := map[string]*TreeNode{}
+	folderFor := func(name string) *TreeNode {
+		if folders[name] == nil {
+			folders[name] = &TreeNode{Name: name}
+		}
+		return folders[name]
+	}
+	type seriesKey struct {
+		folder string
+		id     int
+	}
+	series := map[seriesKey]*TreeNode{}
+	for rows.Next() {
+		var node TreeNode
+		var folder, subtitle string
+		var special bool
+		if err := rows.Scan(&node.GID, &node.Name, &node.Status, &folder, &subtitle, &special); err != nil {
+			return nil, unsupported
+		}
+		if node.Status == "pending" {
+			pending.add(&node)
+			continue
+		}
+		tags := authors[node.GID]
+		node.Ambiguous = len(tags) > 1 && folder != "" && folder != "_unknown" && folder != "多作者"
+		if folder == "" {
+			folder = authorFolder(tags)
+		}
+		dir := folderFor(folder)
+		if folder == "_unknown" || len(memberships[node.GID]) == 0 {
+			dir.add(&node)
+			continue
+		}
+		for _, member := range memberships[node.GID] {
+			key := seriesKey{folder, member.id}
+			if series[key] == nil {
+				series[key] = &TreeNode{Name: member.name, SeriesID: member.id}
+			}
+			series[key].add(member.leaf(node, subtitle, special))
+		}
+	}
+	if rows.Err() != nil {
+		return nil, unreadable
+	}
+	for key, dir := range series {
+		slices.SortStableFunc(dir.Children, compareChapter)
+		folders[key.folder].add(dir)
+	}
+	// Empty series still know their folder, even without a standalone manga there.
+	for _, saved := range empty {
+		folderFor(saved.folder).add(&TreeNode{SeriesID: saved.id, Name: saved.name})
+	}
+
+	result := []*TreeNode{pending}
+	for _, name := range []string{"_unknown", "多作者"} {
+		if f := folders[name]; f != nil {
+			result = append(result, f)
+			delete(folders, name)
+		}
+	}
+	start := len(result)
+	for _, dir := range folders {
+		result = append(result, dir)
+	}
+	slices.SortFunc(result[start:], func(a, b *TreeNode) int { return cmp.Compare(a.Name, b.Name) })
+	for _, dir := range result {
+		slices.SortStableFunc(dir.Children, func(a, b *TreeNode) int {
+			if (a.GID == "") != (b.GID == "") {
+				if a.GID == "" {
+					return -1
+				}
+				return 1
+			}
+			return cmp.Or(cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)), cmp.Compare(a.SeriesID, b.SeriesID))
+		})
+	}
+	return result, nil
+}

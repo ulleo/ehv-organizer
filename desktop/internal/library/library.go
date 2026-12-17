@@ -13,6 +13,7 @@ import (
 )
 
 type Page struct {
+	Stats    Stats   `json:"stats"`
 	Name     string  `json:"name"`
 	Total    int     `json:"total"`
 	Page     int     `json:"page"`
@@ -64,15 +65,11 @@ func (s *Service) List(number int) (*Page, error) {
 	return readPage(s.path, number)
 }
 
-func readPage(path string, number int) (*Page, error) {
+func openReadOnly(path string) (*sql.DB, error) {
 	if path == "" {
 		return nil, errors.New("请先选择整理库。")
 	}
-	if number < 1 {
-		return nil, errors.New("页码必须大于零。")
-	}
-	unreadable := errors.New("无法读取整理库，请确认文件存在并有读取权限。")
-	unsupported := errors.New("不支持此数据库结构，请选择 EHV Organizer 的整理库。")
+
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return nil, unreadable
@@ -100,13 +97,17 @@ func readPage(path string, number int) (*Page, error) {
 	if err != nil {
 		return nil, unreadable
 	}
-	defer db.Close()
+
 	var organizer, ehviewer bool
 	err = db.QueryRow(`SELECT
         EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND lower(name)='manga'),
         EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND lower(name)='downloads')`).Scan(&organizer, &ehviewer)
 	if err != nil {
+		db.Close()
 		return nil, errors.New("无法读取该文件，请检查文件权限及 SQLite 数据库格式。")
+	}
+	if ehviewer || !organizer {
+		db.Close()
 	}
 	if ehviewer {
 		return nil, errors.New("选中的是 EhViewer 导出库，请选择 EHV Organizer 的整理库。")
@@ -115,28 +116,5 @@ func readPage(path string, number int) (*Page, error) {
 		return nil, unsupported
 	}
 
-	page := Page{Name: filepath.Base(path), Page: number, PageSize: 20, Items: []Manga{}}
-	if err := db.QueryRow("SELECT COUNT(*) FROM manga").Scan(&page.Total); err != nil {
-		return nil, unsupported
-	}
-	// Match the old list's insertion order when timestamps tie across page boundaries.
-	rows, err := db.Query(`SELECT gid, coalesce(token, '') <> '', title, coalesce(final_title, ''),
-        coalesce(category, ''), coalesce(language, ''), status, replace(updated_at, ' ', 'T')
-        FROM manga ORDER BY updated_at DESC, rowid LIMIT ? OFFSET ?`, page.PageSize, (number-1)*page.PageSize)
-	if err != nil {
-		return nil, unsupported
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var m Manga
-		err := rows.Scan(&m.GID, &m.HasToken, &m.Title, &m.FinalTitle, &m.Category, &m.Language, &m.Status, &m.UpdatedAt)
-		if err != nil {
-			return nil, unsupported
-		}
-		page.Items = append(page.Items, m)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, unreadable
-	}
-	return &page, nil
+	return db, nil
 }
