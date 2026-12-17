@@ -1,11 +1,24 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { states } from './status'
 import type { TreeNode } from './library'
 
-const props = defineProps<{ node: TreeNode; selected?: TreeNode; movable: boolean }>()
+const props = defineProps<{
+  node: TreeNode
+  selected?: TreeNode
+  movable: boolean
+  matches?: ReadonlySet<TreeNode>
+  revealFolders?: boolean
+}>()
 const emit = defineEmits<{ select: [node: TreeNode] }>()
 const expanded = ref(false)
+const visible = computed(() => !props.matches || props.matches.has(props.node))
+const folder = computed(() => !props.node.gid && !props.node.series_id && props.node.name !== '待整理' ? props.node.name : undefined)
+// Keep directory instances mounted so clearing the filter restores expansion.
+const children = computed(() => {
+  const matches = props.matches
+  return matches ? props.node.children?.filter(child => !child.gid || matches.has(child)) : props.node.children
+})
 
 function select() {
   if (!props.node.gid) expanded.value = !expanded.value
@@ -14,11 +27,11 @@ function select() {
 </script>
 
 <template>
-  <li>
+  <li v-show="visible || (revealFolders && folder)" :class="{ 'opacity-50': !visible }">
     <button class="branch hover:bg-slate-50" :class="{ 'bg-teal-50 text-teal-900': selected === node }"
             :aria-current="selected === node" :aria-expanded="node.children?.length ? expanded : undefined"
             :draggable="movable && !!node.gid" :data-gid="node.gid"
-            :data-folder="!node.gid && !node.series_id && node.name !== '待整理' ? node.name : undefined"
+            :data-folder="folder"
             :title="node.name" @click="select">
       <svg v-if="!node.gid" :class="{ 'rotate-90': expanded, invisible: !node.children?.length }" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"
            class="shrink-0 text-slate-500">
@@ -34,9 +47,9 @@ function select() {
         {{ states[node.status]?.label || node.status }}
       </span>
     </button>
-    <ul v-if="expanded && node.children?.length" class="ml-4 border-l border-slate-200 pl-2">
-      <TreeBranch v-for="child in node.children" :key="child.gid || child.series_id" :node="child"
-                  :movable="movable" :selected="selected" @select="emit('select', $event)" />
+    <ul v-if="expanded && children?.length" class="ml-4 border-l border-slate-200 pl-2">
+      <TreeBranch v-for="child in children" :key="child.gid || child.series_id" :node="child"
+                  :matches="matches" :movable="movable" :selected="selected" @select="emit('select', $event)" />
     </ul>
   </li>
 </template>

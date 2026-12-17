@@ -112,3 +112,58 @@ test('只读详情使用和目录树一致的特典编号', async () => {
   await click(wrapper, '四季')
   expect(wrapper.get('[aria-label="漫画详情"]').text()).toContain('SP01')
 })
+
+test('目录树即时查找各标题和系列，保留原有展开、选择和独立的列表筛选', async () => {
+  const load = vi.mocked(library.loadTree).mockClear().mockResolvedValue([
+    { name: '待整理', status: '' },
+    { name: '作者', status: 'error', children: [
+      { name: '四季', series_id: 42, status: 'organized', children: [
+        { name: 'Ch.2-3', gid: a.gid, status: a.status, search_titles: ['ORIGINAL', '原題', '整理名', '夏秋'] },
+        { name: 'SP01', gid: b.gid, status: b.status },
+      ] },
+      { name: '另一部', status: 'error', gid: 'ehv:3' },
+    ] },
+    { name: '_unknown', status: 'packed', children: [{ name: '单本', gid: 'ehv:4', status: 'packed' }] },
+  ])
+  const list = vi.mocked(library.searchManga).mockClear()
+  vi.mocked(library.getDetail).mockClear().mockResolvedValue(detail)
+  const view = mount(LibraryBrowser, { attachTo: document.body, props: { initial: page } })
+  await view.get('[aria-label="搜索标题"]').setValue('列表关键词')
+  await click(view, '目录树')
+  const tree = view.get('[aria-label="漫画目录树"]')
+  const search = view.get('[aria-label="搜索目录树"]')
+  const status = view.get('[aria-label="目录树状态"]')
+  const visible = () => tree.findAll('button[title]').filter(row => row.isVisible()).map(row => row.attributes('title'))
+  await search.setValue('未分组')
+  expect(visible()).toEqual(['_unknown'])
+  await search.setValue('作者')
+  expect(visible()).toEqual(['作者'])
+  await click(view, '作者')
+  await search.setValue('四季')
+  expect(visible()).toEqual(['作者', '四季'])
+  await click(view, '四季')
+  for (const query of ['original', '原題', '整理名', '夏秋', 'ch.2']) {
+    await search.setValue(query)
+    expect(visible()).toEqual(['作者', '四季', 'Ch.2-3'])
+  }
+  expect(library.getDetail).not.toHaveBeenCalled()
+  await click(view, 'Ch.2-3')
+  await status.setValue('packed')
+  expect(visible()).toEqual(['作者', '四季'])
+  await search.setValue('')
+  expect(visible()).toEqual(['作者', '四季', 'SP01', '_unknown'])
+  await status.setValue('error')
+  expect(visible()).toEqual(['作者', '另一部'])
+  await status.setValue('pending')
+  expect(visible()).toEqual([])
+  expect(tree.text()).toContain('没有匹配的目录或漫画')
+  expect(view.get('[aria-label="漫画详情"]').text()).toContain('尚未重打')
+  await click(view, '清除筛选')
+  expect(visible()).toEqual(['待整理', '作者', '四季', 'Ch.2-3', 'SP01', '另一部', '_unknown'])
+  expect(tree.get('[aria-current="true"]').text()).toContain('Ch.2-3')
+  expect(load).toHaveBeenCalledTimes(1)
+  expect(list).not.toHaveBeenCalled()
+  await click(view, '漫画列表')
+  expect(view.get<HTMLInputElement>('[aria-label="搜索标题"]').element.value).toBe('列表关键词')
+  view.unmount()
+})

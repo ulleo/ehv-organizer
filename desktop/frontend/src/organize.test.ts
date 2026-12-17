@@ -38,7 +38,7 @@ async function open(getBook: () => Detail) {
   api.searchManga.mockImplementation(page)
   api.getDetail.mockImplementation(getBook)
   api.taskProgress.mockResolvedValue({ task_id: '' })
-  const view = mount(App)
+  const view = mount(App, { attachTo: document.body })
   await flushPromises()
   return view
 }
@@ -122,7 +122,7 @@ test('按目录移动后保留当前详情，目录树更新归属，待整理�
   view.unmount()
 })
 
-test.each([false, true])('批量整理后刷新目录和统计，展示失败明细，仅整理勾选项 %s', async selected => {
+test.each([false, true])('筛选不缩小目录整理范围，完成后刷新目录、统计和失败明细，仅整理勾选项 %s', async selected => {
   const view = await open(() => book)
   const summer = { gid: 'ehv:1', status: 'pending', name: '夏' }
   const winter = { gid: 'ehv:2', status: 'pending', name: '冬' }
@@ -132,7 +132,10 @@ test.each([false, true])('批量整理后刷新目录和统计，展示失败明
     ...(done ? [{ name: '作者', status: 'organized', children: [{ ...summer, status: 'organized' }] }] : []),
   ])
   await click(view, '目录树')
-  await view.get('[aria-label="漫画目录树"] button[title="待整理"]').trigger('click')
+  await view.get('[aria-label="搜索目录树"]').setValue('夏')
+  const tree = view.get('[aria-label="漫画目录树"]')
+  await tree.get('button[title="待整理"]').trigger('click')
+  expect(tree.text()).not.toContain('冬')
   if (selected) await view.get('[aria-label="选择夏"]').setValue(true)
   api.startOrganize.mockImplementation(async (gids: string[]) => {
     done = gids.includes(summer.gid)
@@ -149,15 +152,16 @@ test.each([false, true])('批量整理后刷新目录和统计，展示失败明
     stats: { total: 2, pending: 1, organized: 1, packed: 0, error: 0 },
   })
   await click(view, selected ? '整理所选' : '整理目录')
+  expect(api.startOrganize).toHaveBeenCalledWith(selected ? [summer.gid] : [summer.gid, winter.gid])
   const result = view.get('[aria-label="后台任务"]').text()
   expect(result).toContain(selected ? '整理 1 本 · 成功 1 · 失败 0' : '整理 2 本 · 成功 1 · 失败 1')
   expect(result.includes('ehv:2 整理失败')).toBe(!selected)
   expect(view.get('[aria-label="仪表盘"]').text()).toMatch(/已整理\s*1/)
-  expect(view.get('[aria-label="漫画目录树"]').text()).toContain('作者')
+  expect(tree.get('button[title="作者"]').isVisible()).toBe(true)
   view.unmount()
 })
 
-test('拖动只接受当前树的漫画，取消、外部拖放或写入失败保留原归属', async () => {
+test('筛选保留详情草稿，拖动临时显示目标目录，取消、外部拖放或写入失败保留原归属', async () => {
   let item: Detail = { ...book, status: 'organized', target_folder: '甲' }
   const view = await open(() => item)
   api.loadTree.mockImplementation(async () => ['甲', '乙'].map(name => ({
@@ -170,24 +174,37 @@ test('拖动只接受当前树的漫画，取消、外部拖放或写入失败�
   await click(view, '目录树')
   await click(view, '甲')
   await click(view, '夏')
+  await view.get('[aria-label="备注"]').setValue('编辑中')
+  const search = view.get('[aria-label="搜索目录树"]')
+  await search.setValue('乙')
+  expect(view.get<HTMLTextAreaElement>('[aria-label="备注"]').element.value).toBe('编辑中')
+  await search.setValue('夏')
   const tree = view.get('[aria-label="漫画目录树"]')
   const source = tree.get('button[title="[圈] 夏"]')
   const target = tree.get('button[title="乙"]')
   expect(source.attributes('draggable')).toBe('true')
-  await source.trigger('dragstart')
+  async function startDrag() {
+    expect(target.isVisible()).toBe(false)
+    await source.trigger('dragstart')
+    await vi.waitFor(() => expect(target.isVisible()).toBe(true))
+  }
+  await startDrag()
   await source.trigger('dragend')
+  expect(target.isVisible()).toBe(false)
   await target.trigger('drop')
   await flushPromises()
+  expect(api.moveToFolder).not.toHaveBeenCalled()
   expect(tree.text()).not.toContain('写入失败')
-  await source.trigger('dragstart')
+  await startDrag()
   await target.trigger('drop')
   await flushPromises()
   expect(tree.text()).toContain('写入失败')
   expect(view.get('aside fieldset').text()).toContain('目标分组 · 甲')
-  await source.trigger('dragstart')
+  await startDrag()
   await target.trigger('drop')
   await flushPromises()
   expect(view.get('aside fieldset').text()).toContain('目标分组 · 乙')
+  expect(view.get<HTMLTextAreaElement>('[aria-label="备注"]').element.value).toBe('编辑中')
   expect(tree.text()).not.toContain('写入失败')
   view.unmount()
 })

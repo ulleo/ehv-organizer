@@ -13,6 +13,8 @@ const status = ref<keyof typeof states | ''>('')
 const title = ref('')
 const appliedTitle = ref('')
 const tree = ref(false)
+const treeKeyword = ref('')
+const treeStatus = ref<keyof typeof states | ''>('')
 const selected = ref('')
 const busy = ref(false)
 const error = ref('')
@@ -74,9 +76,20 @@ function filter(key: keyof typeof counters) {
                class="w-56 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:outline-teal-700">
         <button class="primary" type="submit">搜索</button>
       </form>
+      <div v-else role="search" aria-label="目录树筛选" class="ml-auto flex min-w-0 items-center gap-2">
+        <button v-if="treeKeyword || treeStatus" type="button" class="shrink-0 text-teal-800"
+                @click="treeKeyword = ''; treeStatus = ''">清除筛选</button>
+        <input v-model="treeKeyword" type="search" aria-label="搜索目录树" placeholder="搜索目录、系列或标题"
+               class="min-w-0 w-60 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:outline-teal-700">
+        <select v-model="treeStatus" aria-label="目录树状态"
+                class="shrink-0 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:outline-teal-700">
+          <option value="">全部状态</option>
+          <option v-for="(state, key) in states" :key="key" :value="key">{{ state.label }}</option>
+        </select>
+      </div>
     </div>
     <div v-if="tree" class="flex min-h-0 flex-1 gap-4">
-      <MangaTree />
+      <MangaTree :keyword="treeKeyword" :status="treeStatus" />
     </div>
     <p v-if="error" role="alert" class="text-sm text-rose-800">{{ error }}</p>
     <div v-if="!tree" class="flex min-h-0 flex-1 gap-4">

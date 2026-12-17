@@ -3,6 +3,7 @@ package library_test
 import (
 	"bytes"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/ulleo/ehv-organizer/desktop/internal/library"
@@ -142,6 +143,35 @@ func TestTreeShowsUnsortedFoldersAndAmbiguousAuthors(t *testing.T) {
 	if list := tree[3].Children; len(list) != 2 || list[0].Ambiguous || !list[1].Ambiguous || list[1].GID != "ehv:5" {
 		t.Fatalf("多作者提示 = %+v", list)
 	}
+}
+
+func TestTreeSearchTitlesFollowEachLeafDisplayName(t *testing.T) {
+	books := openBrowsingSample(t, `
+      INSERT INTO manga (gid,title,title_japanese,final_title,sub_title,target_folder,status,is_special,updated_at) VALUES
+        ('ehv:1','Pending','未整理','待处理','序','A','pending',0,'2026-12-01'),
+        ('ehv:2','Standalone','単行本','单行本','単行本','A','organized',0,'2026-12-02'),
+        ('ehv:3','Chapter','本編','正篇','春','A','packed',0,'2026-12-03'),
+        ('ehv:4','Bonus','おまけ','特典','附录','A','packed',1,'2026-12-04'),
+        ('ehv:5','原名',NULL,'',NULL,'_unknown','organized',0,'2026-12-05');
+      INSERT INTO series VALUES (42,'四季','A'),(43,'合集','A');
+      INSERT INTO manga_series VALUES ('ehv:3',42,'1',1),('ehv:4',42,'1',2),('ehv:3',43,NULL,1);`)
+	tree, err := books.Tree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(leaf *library.TreeNode, name string, titles ...string) {
+		t.Helper()
+		if leaf.Name != name || !slices.Equal(leaf.SearchTitles, titles) {
+			t.Errorf("期望显示名 %q 和搜索标题 %q，实际为 %+v", name, titles, leaf)
+		}
+	}
+	check(tree[0].Children[0], "待处理", "Pending", "未整理", "序")
+	check(tree[1].Children[0], "原名")
+	dir := tree[2].Children
+	check(dir[0].Children[0], "正篇", "Chapter", "本編", "春")
+	check(dir[1].Children[0], "Ch.1 春", "Chapter", "本編", "正篇", "春")
+	check(dir[1].Children[1], "SP01 附录", "Bonus", "おまけ", "特典", "附录")
+	check(dir[2], "单行本", "Standalone", "単行本")
 }
 
 func TestTreeOrdersChaptersAndSpecialsWithinEachFolder(t *testing.T) {
