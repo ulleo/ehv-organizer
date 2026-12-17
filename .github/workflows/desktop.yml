@@ -1,6 +1,9 @@
 name: Desktop
 
-'on': [push, pull_request]
+'on':
+  pull_request:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -54,23 +57,54 @@ jobs:
           echo "桌面进程 $app 已持续运行 10 秒"
       - name: 检查 Windows 应用窗口
         if: runner.os == 'Windows'
-        timeout-minutes: 1
+        timeout-minutes: 2
         shell: pwsh
         run: |
+          # Wails 单实例模式还会创建隐藏窗口，直接查找本进程的可见主窗口。
+          Add-Type -Name Windows -Namespace Smoke -MemberDefinition @'
+          [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+          public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, IntPtr className, string title);
+          [DllImport("user32.dll")]
+          public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+          [DllImport("user32.dll")]
+          public static extern bool IsWindowVisible(IntPtr hwnd);
+          '@
           $smoke = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/ehv-smoke").FullName
           $env:USERPROFILE = $smoke
           $env:APPDATA = $smoke
           $env:LOCALAPPDATA = $smoke
-          $app = Start-Process -FilePath "$env:RUNNER_TEMP/ehv-organizer.exe" -WorkingDirectory $smoke -PassThru
+          $stderr = "$smoke/stderr.log"
+          $timer = [Diagnostics.Stopwatch]::StartNew()
+          $app = Start-Process -FilePath "$env:RUNNER_TEMP/ehv-organizer.exe" -WorkingDirectory $smoke -RedirectStandardError $stderr -PassThru
           try {
+            # 保留 10 秒存活检查，允许 WebView2 冷启动走完自身 60 秒的初始化超时。
             if ($app.WaitForExit(10000)) {
               throw "桌面应用提前退出，退出码 $($app.ExitCode)"
             }
-            $app.Refresh()
-            if ($app.MainWindowTitle -ne 'EHV Organizer') {
-              throw "未找到 EHV Organizer 主窗口，实际窗口标题为 $($app.MainWindowTitle)"
-            }
-            Write-Host "已检测到主窗口 $($app.MainWindowTitle)"
+            do {
+              $hwnd = [IntPtr]::Zero
+              $hidden = $false
+              while (($hwnd = [Smoke.Windows]::FindWindowEx([IntPtr]::Zero, $hwnd, [IntPtr]::Zero, 'EHV Organizer')) -ne [IntPtr]::Zero) {
+                [uint32]$owner = 0
+                [void][Smoke.Windows]::GetWindowThreadProcessId($hwnd, [ref]$owner)
+                if ($owner -ne $app.Id) { continue }
+                if ([Smoke.Windows]::IsWindowVisible($hwnd)) {
+                  $app.Refresh()
+                  Write-Host "已检测到 EHV Organizer 可见主窗口，耗时 $($timer.Elapsed)，进程主窗口匹配 $($app.MainWindowHandle -eq $hwnd)"
+                  return
+                }
+                $hidden = $true
+              }
+              if ($app.WaitForExit(500)) {
+                throw "等待窗口时应用退出，退出码 $($app.ExitCode)"
+              }
+            } while ($timer.Elapsed.TotalSeconds -lt 75)
+            throw "未找到 EHV Organizer 可见主窗口，标题匹配但隐藏 $hidden"
+          } catch {
+            $webview = Select-String -Path $stderr -Pattern '\[WebView2\] Environment created successfully' -Quiet
+            $errors = Select-String -Path $stderr -Pattern '\[WebView2 Error\]|error starting service|panic:|fatal error:' -AllMatches
+            Write-Host "WebView2 环境已创建 $webview，启动错误标记 $($errors.Matches.Value -join ', ')"
+            throw
           } finally {
             if (-not $app.HasExited) { $app.Kill($true) }
           }
