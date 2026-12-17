@@ -3,64 +3,9 @@ package library
 import (
 	"errors"
 	"os"
-	"path/filepath"
-	"strings"
+
+	"github.com/ulleo/ehv-organizer/desktop/internal/safepath"
 )
-
-// Resolve existing parents even when the file or the library does not yet
-// exist. A dangling link must never be treated as an ordinary missing leaf.
-func physicalPath(path string) (string, error) {
-	if !filepath.IsAbs(path) {
-		return "", errors.New("无法确认路径，请指定完整路径。")
-	}
-	parent := path
-	for {
-		_, err := os.Lstat(parent)
-		if err == nil {
-			break
-		}
-		if !os.IsNotExist(err) || filepath.Dir(parent) == parent {
-			return "", err
-		}
-		parent = filepath.Dir(parent)
-	}
-	resolved, err := filepath.EvalSymlinks(parent)
-	if err != nil {
-		return "", err
-	}
-	tail, err := filepath.Rel(parent, path)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(resolved, tail), nil
-}
-
-func containsPath(dir, file string) bool {
-	rel, err := filepath.Rel(strings.ToLower(dir), strings.ToLower(file))
-	return err == nil && (rel == "." || filepath.IsLocal(rel))
-}
-
-func overlaps(a, b string) bool {
-	if containsPath(a, b) || containsPath(b, a) {
-		return true
-	}
-	// Catch alternate names on the same volume (e.g. Unicode equivalents).
-	for _, pair := range [][2]string{{a, b}, {b, a}} {
-		info, err := os.Stat(pair[0])
-		if err != nil {
-			continue
-		}
-		for path := pair[1]; ; path = filepath.Dir(path) {
-			if other, err := os.Stat(path); err == nil && os.SameFile(info, other) {
-				return true
-			}
-			if filepath.Dir(path) == path {
-				break
-			}
-		}
-	}
-	return false
-}
 
 func isolate(outputs []string, sources ...string) error {
 	var targets []string
@@ -68,7 +13,7 @@ func isolate(outputs []string, sources ...string) error {
 		if target == "" {
 			continue
 		}
-		path, err := physicalPath(target)
+		path, err := safepath.Physical(target)
 		if err != nil {
 			return err
 		}
@@ -78,12 +23,12 @@ func isolate(outputs []string, sources ...string) error {
 		if raw == "" {
 			continue
 		}
-		source, err := physicalPath(raw)
+		source, err := safepath.Physical(raw)
 		if err != nil {
 			return err
 		}
 		for _, target := range targets {
-			if overlaps(source, target) {
+			if safepath.Overlaps(source, target) {
 				return errors.New("工作库、设置和书库必须与下载源及导出库分开，不能相同或相互包含。")
 			}
 		}
