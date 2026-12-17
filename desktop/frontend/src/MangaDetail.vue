@@ -2,6 +2,7 @@
 import { onMounted } from 'vue'
 import { useLibraryViews } from './editor'
 import TagEditor from './TagEditor.vue'
+import PackButton from './PackButton.vue'
 import { states } from './status'
 
 const props = defineProps<{ gid: string }>()
@@ -88,8 +89,9 @@ onMounted(load)
         </dd>
       </dl>
     </div>
-    <footer v-if="item && writable" class="flex items-center justify-between gap-2 border-t border-slate-100 px-5 py-3">
-      <span role="status" class="text-xs text-slate-600">{{ feedback }} {{ dirty && !saving ? '有未保存修改' : '' }}</span>
+    <footer v-if="item && writable" class="flex flex-wrap items-center gap-2 border-t border-slate-100 px-5 py-3">
+      <span role="status" class="mr-auto text-xs text-slate-600">{{ feedback }} {{ dirty && !saving ? '有未保存修改' : '' }}</span>
+      <PackButton :item="item" :saving="saving" />
       <button class="primary shrink-0" :disabled="saving || !dirty" @click="save()">{{ saving ? '保存中…' : '保存修改' }}</button>
     </footer>
   </aside>
