@@ -51,9 +51,20 @@ func (s *Service) checkWorking(p Paths) (os.FileInfo, error) {
 	if err := s.validatePaths(p); err != nil {
 		return nil, err
 	}
-	file, err := os.Lstat(p.Database)
-	if err != nil || !file.Mode().IsRegular() || !singleLink(p.Database, file) {
+	entry, err := os.Lstat(p.Database)
+	if err != nil || !entry.Mode().IsRegular() || !singleLink(p.Database, entry) {
 		return nil, errors.New("请选择独立的工作库文件，不能使用符号链接或硬链接。")
+	}
+	// Windows Lstat can defer looking up the file ID until SameFile,
+	// when this path may already refer to a replacement. Capture it now.
+	handle, err := os.Open(p.Database)
+	if err != nil {
+		return nil, err
+	}
+	file, err := handle.Stat()
+	handle.Close()
+	if err != nil {
+		return nil, err
 	}
 	db, err := openReadOnly(p.Database)
 	if err != nil {
