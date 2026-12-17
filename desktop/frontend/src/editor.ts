@@ -26,6 +26,7 @@ function reconcile(original: Detail, saved: Detail, read: Detail) {
   } else {
     merged.tags = read.tags.filter(t => !old.has(keyOf(t)) || confirmed.has(keyOf(t))).map(t => {
       const result = confirmed.get(keyOf(t))
+      if (result?.origin === 'manual' && !old.has(keyOf(t))) return result
       return result && old.get(keyOf(t))?.origin === t.origin ? result : t
     })
   }
@@ -49,7 +50,7 @@ function applyTags(original: Tag[], edits: TagChanges) {
   const result = new Map(original.map(t => [keyOf(t), t]))
   for (const [key, tag] of edits) {
     if (!tag) result.delete(key)
-    else if (!result.has(key)) result.set(key, tag)
+    else result.set(key, tag)
   }
   return [...result.values()]
 }
@@ -134,7 +135,8 @@ function createEditor(gid: string, changed: () => void) {
     const patch: MangaEdit = toggle ? {} : { ...changes.value }
     if (!toggle && edits.value.size) {
       patch.tags = tags.value.map(tagKey)
-      patch.original_tags = item.value.tags.map(tagKey)
+      // A concurrently fetched tag may share a key with a manual addition.
+      patch.original_tags = item.value.tags.filter(t => !edits.value.get(keyOf(t))).map(tagKey)
       submitting.value = edits.value
       edits.value = new Map()
     }

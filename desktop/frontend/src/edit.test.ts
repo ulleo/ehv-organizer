@@ -388,3 +388,20 @@ test('关闭详情时取消防抖，未完成的联想返回后不覆盖另一�
   expect(view.text()).toContain('小暑 (homura)')
   expect(value(view, '标签名称').element.value).toBe('小暑')
 })
+
+test('手动新增标签撞上同名刷新时，草稿和保存结果都保留手动来源', async () => {
+  const view = await open()
+  await addTag(view, '手动')
+  await click(view, '关闭详情')
+  vi.mocked(library.getDetail).mockResolvedValueOnce({ ...book, tags: [{ ...manual, origin: 'exhentai' }, automatic] })
+  await click(view, '原题')
+  expect(view.text()).toContain('artist:自动')
+  expect(view.find('[aria-label="标为手动 artist:手动"]').exists()).toBe(false)
+  vi.mocked(library.saveManga).mockImplementationOnce(async (_, patch) => {
+    const present = patch.original_tags?.some(t => t.name === manual.name)
+    return { ...book, tags: [{ ...manual, origin: present ? 'exhentai' : 'manual' }, automatic] }
+  })
+  await click(view, '保存')
+  expect(view.find('[aria-label="取消手动 artist:手动"]').exists()).toBe(true)
+  expect(view.find('[aria-label="标为手动 artist:自动"]').exists()).toBe(true)
+})
