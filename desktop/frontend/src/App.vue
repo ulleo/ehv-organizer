@@ -3,6 +3,7 @@ import { onMounted, ref } from 'vue'
 import { openLibrary, type Page } from './library'
 import LibraryBrowser from './LibraryBrowser.vue'
 import TaskBar from './TaskBar.vue'
+import FetchTagsButton from './FetchTagsButton.vue'
 import { provideTasks } from './tasks'
 import { startScan } from './taskApi'
 import Settings from './Settings.vue'
@@ -53,6 +54,7 @@ async function load(restore = false) {
       </span>
       <span v-if="page" class="ml-auto shrink-0 rounded-md bg-teal-50 px-2 py-1 text-xs font-medium text-teal-800">{{ page.writable ? '工作库 · 可写' : '只读模式' }}</span>
       <button v-if="page?.writable" class="primary shrink-0" :disabled="busy || running" @click="start(startScan)">离线扫描</button>
+      <FetchTagsButton v-if="page?.writable" :disabled="busy" />
       <button v-if="page" class="secondary shrink-0" :disabled="busy || running" @click="load()">只读打开…</button>
       <button class="secondary shrink-0" :class="{ 'ml-auto': !page }" :disabled="busy || running" @click="settings = true">设置</button>
     </header>
