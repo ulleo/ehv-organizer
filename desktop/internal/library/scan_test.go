@@ -209,8 +209,51 @@ func TestScanOnlyRemovesConfirmedMissingWorksAndRechecksOldArchives(t *testing.T
 	}
 }
 
+func TestScanSkipsConflictingSourcesWithoutImportingOrReconcilingThem(t *testing.T) {
+	root := t.TempDir()
+	p := library.Paths{Database: filepath.Join(root, "work.db"), Download: filepath.Join(root, "downloads"), Kavita: filepath.Join(root, "library")}
+	if err := os.Mkdir(p.Kavita, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"1-A", "1-B", "1-C", "2-甲", "2-乙", "3-甲", "3-乙", "10-其他", "无编号"} {
+		if err := os.MkdirAll(filepath.Join(p.Download, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saved := filepath.Join(p.Download, "1-B")
+	missing := filepath.Join(p.Download, "2-旧路径")
+	s := scanLibrary(t, p)
+	seedScanRows(t, s, `INSERT INTO manga(gid,title,status,source_path,target_folder,packed_path,notes,created_at,updated_at)
+ VALUES ('ehv:1','原题','packed',?,'作者','作者/原题.cbz','手工备注','2026-01-01','2026-01-01'),
+        ('ehv:2','历史记录','pending',?,NULL,NULL,NULL,'2026-01-01','2026-01-01')`, saved, missing)
+	got := scan(t, s)
+	r := got.Result
+	if got.Status != "completed" || r == nil || r.SourceConflicts != 3 || r.Total != 1 || r.Updated != 0 || r.New != 1 || r.StalePacked != 0 || r.Removed != 0 {
+		t.Fatal(got, r)
+	}
+	for i, want := range [][]string{{"ehv:1", "1-A", "1-B", "1-C"}, {"ehv:2", "2-甲", "2-乙"}, {"ehv:3", "3-甲", "3-乙"}} {
+		for _, part := range want {
+			if i >= len(r.Warnings) || !strings.Contains(r.Warnings[i], part) {
+				t.Fatalf("冲突提示缺少 %q：%v", part, r.Warnings)
+			}
+		}
+	}
+	if d, err := s.Detail("ehv:1"); err != nil || d.SourcePath != saved || d.PackedPath != "作者/原题.cbz" || d.Status != "packed" || d.Notes != "手工备注" {
+		t.Fatal(d, err)
+	}
+	if d, err := s.Detail("ehv:2"); err != nil || d.SourcePath != missing {
+		t.Fatal(d, err)
+	}
+	if page, err := s.List(1); err != nil || page.Total != 3 {
+		t.Fatal(page, err)
+	}
+	if d, err := s.Detail("ehv:10"); err != nil || d.Title != "其他" {
+		t.Fatal(d, err)
+	}
+}
+
 func TestFailedScanNeverPrunesOrReportsUncommittedSuccess(t *testing.T) {
-	for _, cause := range []string{"无效下载目录", "损坏导出库", "目录别名指向书库", "重复 GID", "提交失败"} {
+	for _, cause := range []string{"无效下载目录", "损坏导出库", "目录别名指向书库", "提交失败"} {
 		t.Run(cause, func(t *testing.T) {
 			root := t.TempDir()
 			p := library.Paths{Database: filepath.Join(root, "work.db"), Download: filepath.Join(root, "downloads"), Kavita: filepath.Join(root, "library")}
@@ -233,12 +276,8 @@ func TestFailedScanNeverPrunesOrReportsUncommittedSuccess(t *testing.T) {
 				if err := os.Mkdir(gallery, 0700); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Symlink(gallery, filepath.Join(p.Download, "2-别名")); err != nil {
+				if err := os.Symlink(gallery, filepath.Join(p.Download, "1-别名")); err != nil {
 					t.Skip(err)
-				}
-			case "重复 GID":
-				if err := os.Mkdir(filepath.Join(p.Download, "1-第二本"), 0700); err != nil {
-					t.Fatal(err)
 				}
 			}
 			s := scanLibrary(t, p)
