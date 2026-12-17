@@ -4,7 +4,7 @@ import { configure, currentPaths, preview, reveal, selectPath, type Paths, type 
 import type { Page } from './library'
 
 const props = defineProps<{ writable: boolean }>()
-const emit = defineEmits<{ opened: [page: Page]; cancel: [] }>()
+const emit = defineEmits<{ opened: [page: Page]; saved: []; cancel: [] }>()
 const actions = { save: '保存设置', create: '新建工作库', import: '从旧库导入', open: '打开工作库' }
 const rows = [
   ['ehviewer_download', '下载源', 'directory'],
@@ -54,7 +54,11 @@ function choose(field: keyof Paths | 'legacy_database' | 'legacy_config', kind: 
 }
 
 function submit() {
-  run(async () => { emit('opened', await configure(setup.value)) })
+  run(async () => {
+    const page = await configure(setup.value)
+    if (setup.value.mode === 'save') emit('saved')
+    else emit('opened', page)
+  })
 }
 </script>
 

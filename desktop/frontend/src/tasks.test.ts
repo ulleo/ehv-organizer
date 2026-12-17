@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import App from './App.vue'
 
 const api = vi.hoisted(() => ({
-  resume: vi.fn(), getDetail: vi.fn(), searchManga: vi.fn(),
+  resume: vi.fn(), currentPaths: vi.fn(), configure: vi.fn(), getDetail: vi.fn(), searchManga: vi.fn(),
   loadTree: vi.fn(), startBatchPack: vi.fn(), startPackAll: vi.fn(),
   startScan: vi.fn(), taskProgress: vi.fn(), taskSeen: vi.fn(),
 }))
@@ -209,5 +209,25 @@ it('工作库恢复完成后再读取该库的未读任务', async () => {
   finish(page)
   await flushPromises()
   expect(app.text()).toContain('一条扫描提示')
+  app.unmount()
+})
+
+it('保存当前工作库设置后保留未提交的备注和正在查看的详情', async () => {
+  api.resume.mockResolvedValue(page)
+  api.taskProgress.mockResolvedValue({ task_id: '' })
+  api.searchManga.mockResolvedValue(page)
+  api.getDetail.mockResolvedValue(manga)
+  api.currentPaths.mockResolvedValue({ database: '/sample/work.db' })
+  api.configure.mockResolvedValue(page)
+  const app = mount(App)
+  await flushPromises()
+  await click(app, '按目录建档')
+  await app.get('textarea[aria-label="备注"]').setValue('未保存的草稿')
+  await click(app, '设置')
+  await app.get('input[aria-label="导出库"]').setValue('/sample/export.db')
+  await app.get('[role="dialog"] form').trigger('submit')
+  await flushPromises()
+  expect(app.find('[role="dialog"]').exists()).toBe(false)
+  expect(app.get<HTMLTextAreaElement>('textarea[aria-label="备注"]').element.value).toBe('未保存的草稿')
   app.unmount()
 })
