@@ -19,8 +19,16 @@ export interface Setup {
   paths: Paths
 }
 
+export interface TagSyncResult {
+  total: number
+  imported: number
+  updated: number
+  errors: string[]
+}
+
 export const resume = (): Promise<Page | null> => Call.ByName(service + '.Resume')
 export const currentPaths = (): Promise<Paths> => Call.ByName(service + '.Settings')
+export const syncTags = (): Promise<TagSyncResult> => Call.ByName(service + '.SyncTags')
 export const configure = (setup: Setup): Promise<Page> => Call.ByName(service + '.Configure', setup)
 export const preview = (path: string): Promise<Setup> => Call.ByName(service + '.Preview', path)
 export const selectPath = (kind: string): Promise<string> => Call.ByName(dialogs + '.Select', kind)

@@ -1,10 +1,12 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { expect, it, vi } from 'vitest'
+import { beforeEach, expect, it, vi } from 'vitest'
 import Settings from './Settings.vue'
 
-const saved = vi.hoisted(() => vi.fn())
+const { saved, syncTags, reveal, currentPaths } = vi.hoisted(() => ({
+  saved: vi.fn(), syncTags: vi.fn(), reveal: vi.fn(), currentPaths: vi.fn(),
+}))
 vi.mock('./settings', () => ({
-  currentPaths: async () => ({ database: '/sample/work.db' }),
+  currentPaths, syncTags, reveal,
   selectPath: async () => '/sample/legacy.yaml',
   preview: async () => ({
     mode: 'import', legacy_config: '/sample/legacy.yaml', legacy_database: '/sample/old.db',
@@ -18,8 +20,17 @@ vi.mock('./settings', () => ({
   },
 }))
 
+beforeEach(() => {
+  vi.resetAllMocks()
+  currentPaths.mockResolvedValue({
+    database: '/sample/work.db', translations: '/sample/tags.json',
+    ehviewer_download: '/sample/downloads', kavita_library: '/sample/library',
+  })
+})
+
 it('预览旧配置后另选副本，失败时保留填写的路径以便重试', async () => {
   const panel = mount(Settings, { props: { writable: false } })
+  expect(panel.text()).not.toContain('同步标签翻译')
   const button = (label: string) => panel.findAll('button').find(b => b.text() === label)!
   await button('从旧库导入').trigger('click')
   await button('选择 YAML').trigger('click')
@@ -37,6 +48,79 @@ it('预览旧配置后另选副本，失败时保留填写的路径以便重试'
   await panel.get('form').trigger('submit')
   await flushPromises()
   expect(panel.emitted('opened')?.[0]).toEqual([{ writable: true, name: 'work.db', total: 8 }])
+  expect(syncTags).not.toHaveBeenCalled()
+})
+
+it('当前工作库仅在点击同步后读取已保存的翻译文件，报告结果且保留设置草稿', async () => {
+  syncTags.mockResolvedValue({ total: 7, imported: 3, updated: 1, errors: [] })
+  const panel = mount(Settings, { props: { writable: true } })
+  await flushPromises()
+  const source = panel.get<HTMLInputElement>('[aria-label="下载源"]')
+  await source.setValue('/sample/other')
+  expect(syncTags).not.toHaveBeenCalled()
+  await panel.findAll('button').find(b => b.text() === '同步标签翻译')!.trigger('click')
+  await flushPromises()
+  expect(syncTags.mock.calls).toEqual([[]])
+  expect(panel.get('[role=status]').text()).toContain('共 7 条，新增 3 条，更新 1 条')
+  expect(panel.emitted('synced')).toHaveLength(1)
+  expect(source.element.value).toBe('/sample/other')
+  expect(saved).not.toHaveBeenCalled()
+})
+
+it('未设置翻译文件或路径已修改时禁止同步，保存设置也不触发同步', async () => {
+  for (const translations of ['', '/sample/old.json']) {
+    currentPaths.mockResolvedValueOnce({ database: '/sample/work.db', translations })
+    const panel = mount(Settings, { props: { writable: true } })
+    await flushPromises()
+    const button = panel.findAll('button').find(b => b.text() === '同步标签翻译')!
+    if (!translations) expect(button.attributes('disabled')).toBeDefined()
+    await panel.get('[aria-label="标签翻译"]').setValue('/sample/new.json')
+    expect(button.attributes('disabled')).toBeDefined()
+    expect(panel.text()).toContain('选择翻译文件并保存设置')
+    await button.trigger('click')
+    await panel.get('form').trigger('submit')
+    await flushPromises()
+    expect(panel.emitted('saved')).toHaveLength(1)
+    expect(syncTags).not.toHaveBeenCalled()
+  }
+})
+
+it('离开当前设置后隐藏同步操作', async () => {
+  const panel = mount(Settings, { props: { writable: true } })
+  await flushPromises()
+  for (const label of ['新建工作库', '从旧库导入', '打开工作库']) {
+    await panel.findAll('button').find(b => b.text() === label)!.trigger('click')
+    await panel.get('[aria-label="标签翻译"]').setValue('/sample/tags.json')
+    expect(panel.text()).not.toContain('同步标签翻译')
+  }
+  expect(syncTags).not.toHaveBeenCalled()
+})
+
+it('同步显示逐条错误和调用失败，重试时清除旧消息', async () => {
+  syncTags.mockResolvedValueOnce({ total: 2, imported: 1, updated: 0, errors: ['无效的标签名'] })
+    .mockRejectedValueOnce(new Error('工作库不可写'))
+  const panel = mount(Settings, { props: { writable: true } })
+  await flushPromises()
+  const button = panel.findAll('button').find(b => b.text() === '同步标签翻译')!
+  await button.trigger('click')
+  await flushPromises()
+  expect(panel.get('[role=alert]').text()).toContain('无效的标签名')
+  expect(panel.emitted('synced')).toHaveLength(1)
+  await button.trigger('click')
+  await flushPromises()
+  expect(panel.get('[role=alert]').text()).toBe('工作库不可写')
+  expect(panel.text()).not.toContain('无效的标签名')
+  expect(panel.emitted('synced')).toHaveLength(1)
+})
+
+it('下载源和书库各自打开对应的根目录', async () => {
+  const panel = mount(Settings, { props: { writable: true } })
+  await flushPromises()
+  await panel.get('button[aria-label="打开下载源目录"]').trigger('click')
+  await flushPromises()
+  await panel.get('button[aria-label="打开书库目录"]').trigger('click')
+  await flushPromises()
+  expect(reveal.mock.calls).toEqual([['/sample/downloads'], ['/sample/library']])
 })
 
 it('网络设置只提交填写的字段，支持明确清除已保存的凭据', async () => {
