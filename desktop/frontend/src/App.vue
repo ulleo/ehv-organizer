@@ -110,5 +110,5 @@ async function load(restore = false) {
       </div>
     </div>
   </section>
-  <Settings v-if="settings" :writable="!!page?.writable" @opened="opened" @cancel="settings = false" />
+  <Settings v-if="settings" :writable="!!page?.writable" @opened="opened" @saved="settings = false; browser?.refresh()" @cancel="settings = false" />
 </template>
