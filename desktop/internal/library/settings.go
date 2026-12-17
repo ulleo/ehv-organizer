@@ -50,6 +50,7 @@ func (s *Service) savedPaths() (Paths, error) {
 	if err != nil || yaml.Unmarshal(data, &saved) != nil || !saved.Desktop || !filepath.IsAbs(saved.Paths.Database) {
 		return Paths{}, errors.New("无法读取桌面设置，请重新选择工作库。")
 	}
+	s.savedSources = len(saved.Sources)
 	s.remember(saved.Sources...)
 	s.remember(saved.Paths.Download, saved.Paths.Export)
 	if saved.Paths.Database != s.path {
@@ -84,7 +85,11 @@ func (s *Service) saveProfile(path string, p Paths) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return err
+	}
+	s.savedSources = len(s.sources)
+	return nil
 }
 
 func absolute(value string) (string, error) {

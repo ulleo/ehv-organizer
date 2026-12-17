@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/ulleo/ehv-organizer/desktop/internal/tasks"
 	_ "modernc.org/sqlite"
 )
 
@@ -34,6 +35,9 @@ type Manga struct {
 }
 
 type Service struct {
+	savedSources int
+	tasks        tasks.Manager
+	stopping     bool
 	sources      map[string]struct{}
 	identity     os.FileInfo
 	settingsFile string
@@ -78,6 +82,32 @@ func openReadOnly(path string) (*sql.DB, error) {
 		return nil, errors.New("请先选择整理库。")
 	}
 
+	db, err := openImmutable(path)
+	if err != nil {
+		return nil, err
+	}
+	var organizer, ehviewer bool
+	err = db.QueryRow(`SELECT
+        EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND lower(name)='manga'),
+        EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND lower(name)='downloads')`).Scan(&organizer, &ehviewer)
+	if err != nil {
+		db.Close()
+		return nil, errors.New("无法读取该文件，请检查文件权限及 SQLite 数据库格式。")
+	}
+	if ehviewer || !organizer {
+		db.Close()
+	}
+	if ehviewer {
+		return nil, errors.New("选中的是 EhViewer 导出库，请选择 EHV Organizer 的整理库。")
+	}
+	if !organizer {
+		return nil, unsupported
+	}
+
+	return db, nil
+}
+
+func openImmutable(path string) (*sql.DB, error) {
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return nil, unreadable
@@ -108,24 +138,6 @@ func openReadOnly(path string) (*sql.DB, error) {
 	db, err := sql.Open("sqlite", uri.String())
 	if err != nil {
 		return nil, unreadable
-	}
-
-	var organizer, ehviewer bool
-	err = db.QueryRow(`SELECT
-        EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND lower(name)='manga'),
-        EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND lower(name)='downloads')`).Scan(&organizer, &ehviewer)
-	if err != nil {
-		db.Close()
-		return nil, errors.New("无法读取该文件，请检查文件权限及 SQLite 数据库格式。")
-	}
-	if ehviewer || !organizer {
-		db.Close()
-	}
-	if ehviewer {
-		return nil, errors.New("选中的是 EhViewer 导出库，请选择 EHV Organizer 的整理库。")
-	}
-	if !organizer {
-		return nil, unsupported
 	}
 
 	return db, nil
