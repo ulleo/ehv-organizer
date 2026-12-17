@@ -102,7 +102,9 @@ jobs:
             throw "未找到 EHV Organizer 可见主窗口，标题匹配但隐藏 $hidden"
           } catch {
             $webview = Select-String -Path $stderr -Pattern '\[WebView2\] Environment created successfully' -Quiet
-            $errors = Select-String -Path $stderr -Pattern '\[WebView2 Error\]|error starting service|panic:|fatal error:' -AllMatches
+            # 只保留初始化失败类型、超时或错误码，省略文件名和堆栈。
+            $reason = 'WebView2 controller did not complete initialisation within [0-9.ms]+|error creating controller with [0-9a-f]+|failed to create WebView2 environment: HRESULT 0x[0-9a-f]+|The parameter is incorrect\.|Access is denied\.'
+            $errors = Select-String -Path $stderr -Pattern "\[WebView2 Error\](?: ($reason))?|error starting service|panic:|fatal error:" -AllMatches
             Write-Host "WebView2 环境已创建 $webview，启动错误标记 $($errors.Matches.Value -join ', ')"
             throw
           } finally {
