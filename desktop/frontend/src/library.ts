@@ -21,7 +21,7 @@ export interface Page {
   items: Manga[]
 }
 
-const service = 'github.com/ulleo/ehv-organizer/desktop/internal/library.Service'
+export const service = 'github.com/ulleo/ehv-organizer/desktop/internal/library.Service'
 
 export function openLibrary(): Promise<Page | null> {
   return Call.ByName(service + '.Open')
@@ -70,7 +70,7 @@ export function loadTree(): Promise<TreeNode[]> {
   return Call.ByName(service + '.Tree')
 }
 
-export type Editable = Pick<Detail, 'title' | 'title_japanese' | 'final_title' | 'sub_title' | 'language' | 'category' | 'notes' | 'status'>
+export type Editable = Pick<Detail, 'is_special' | 'title' | 'title_japanese' | 'final_title' | 'sub_title' | 'language' | 'category' | 'notes' | 'status'>
 
 export type TagKey = Pick<Tag, 'namespace' | 'name'>
 export interface MangaEdit extends Partial<Editable> {
