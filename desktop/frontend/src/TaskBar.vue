@@ -1,0 +1,34 @@
+<script setup lang="ts">
+import { useTasks } from './tasks'
+
+const { progress, error, running } = useTasks()
+</script>
+
+<template>
+  <section v-if="progress || error" aria-label="后台任务" class="flex shrink-0 items-start gap-3 border-b border-slate-200 bg-white px-7 py-2 text-sm">
+    <div class="min-w-0 flex-1">
+      <p v-if="error" role="alert" class="text-rose-800">{{ error }}</p>
+      <div v-if="progress?.status === 'running'" role="status" class="flex items-center gap-3 text-teal-800">
+        <progress class="h-2 w-32 shrink-0 accent-teal-700" :value="progress.total ? progress.current : undefined"
+                  :max="progress.total || 1" aria-label="任务进度" />
+        <span v-if="progress.total" class="tabular-nums">{{ progress.current }} / {{ progress.total }}</span>
+        <span class="truncate">{{ progress.message || '正在准备…' }}</span>
+        <span class="ml-auto shrink-0 text-xs text-slate-500">退出前会等待任务完成</span>
+      </div>
+      <p v-else-if="progress?.status === 'failed'" role="alert" class="text-rose-800">{{ progress.message }}</p>
+      <div v-else-if="progress?.result" role="status">
+        <p class="text-teal-800">
+          扫描 {{ progress.result.total }} 本 · 新增 {{ progress.result.new }} · 更新 {{ progress.result.updated }}
+          · 清理 {{ progress.result.removed }} · 待重打 {{ progress.result.stale_packed }} · 恢复已入库 {{ progress.result.restored_packed }}
+        </p>
+        <details v-if="progress.result.warnings?.length" class="mt-1 text-amber-900">
+          <summary class="cursor-pointer">查看 {{ progress.result.warnings.length }} 条提示</summary>
+          <ul class="max-h-24 overflow-auto text-xs leading-5 wrap-anywhere">
+            <li v-for="(warning, i) in progress.result.warnings" :key="i">{{ warning }}</li>
+          </ul>
+        </details>
+      </div>
+    </div>
+    <button v-if="!running" class="text-slate-600" @click="progress = undefined; error = ''">关闭提示</button>
+  </section>
+</template>
