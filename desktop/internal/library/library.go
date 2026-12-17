@@ -66,9 +66,7 @@ func (s *Service) Open() (*Page, error) {
 }
 
 func (s *Service) List(number int) (*Page, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return readPage(s.path, number)
+	return s.Search(number, "", "")
 }
 
 func openReadOnly(path string) (*sql.DB, error) {

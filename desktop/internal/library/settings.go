@@ -23,15 +23,23 @@ func (s *Service) Settings() Paths {
 func (s *Service) Resume() (*Page, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	p, err := s.savedPaths()
+	if err != nil || p.Database == "" {
+		return nil, err
+	}
+	return s.activate(p, false)
+}
+
+func (s *Service) savedPaths() (Paths, error) {
 	data, err := os.ReadFile(s.settingsFile)
 	if os.IsNotExist(err) {
-		return nil, nil
+		return Paths{}, nil
 	}
 	var saved profile
 	if err != nil || yaml.Unmarshal(data, &saved) != nil || !saved.Desktop || !filepath.IsAbs(saved.Paths.Database) {
-		return nil, errors.New("无法读取桌面设置，请重新选择工作库。")
+		return Paths{}, errors.New("无法读取桌面设置，请重新选择工作库。")
 	}
-	return s.activate(saved.Paths, false)
+	return saved.Paths, nil
 }
 
 func saveProfile(path string, p Paths) error {

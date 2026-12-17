@@ -384,3 +384,89 @@ func TestRevealOnlyExistingDirectories(t *testing.T) {
 		t.Fatal("缺失的目录被创建")
 	}
 }
+
+func TestProtectHistoricalSourcesWhenSwitchingLibraries(t *testing.T) {
+	root := t.TempDir()
+	legacy := makeLegacy(t, root, "")
+	other := filepath.Join(root, "gone", "1")
+	if err := os.MkdirAll(other, 0700); err != nil {
+		t.Fatal(err)
+	}
+	s := desktop(t, root)
+	if _, err := s.Configure(library.Setup{Mode: "import", LegacyDatabase: legacy, Paths: library.Paths{Database: filepath.Join(root, "work.db")}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Configure(library.Setup{Mode: "create", Paths: library.Paths{Database: filepath.Join(other, "new.db")}}); err == nil {
+		t.Fatal("切换工作库时写入了原漫画目录")
+	}
+	files, err := os.ReadDir(other)
+	if err != nil || len(files) > 0 {
+		t.Fatal("历史下载目录被修改")
+	}
+}
+
+func TestSettingsLinkCannotReplaceDownloadEntry(t *testing.T) {
+	root := t.TempDir()
+	source := filepath.Join(root, "downloads")
+	if err := os.Mkdir(source, 0700); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(root, "outside")
+	if err := os.WriteFile(destination, []byte("test"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	profile := filepath.Join(source, "desktop.yaml")
+	if err := os.Symlink(destination, profile); err != nil {
+		t.Skip("当前系统不允许建立符号链接")
+	}
+	s := library.NewDesktop(nil, profile)
+	if _, err := s.Configure(library.Setup{Mode: "create", Paths: library.Paths{Database: filepath.Join(root, "work.db"), Download: source}}); err == nil {
+		t.Fatal("设置链接绕过了源目录保护")
+	}
+	if value, err := os.Readlink(profile); err != nil || value != destination {
+		t.Fatal("修改了下载源内链接")
+	}
+}
+
+func TestKeepProfileWhenReturningFromReadOnly(t *testing.T) {
+	root := t.TempDir()
+	legacy := makeLegacy(t, root, "")
+	s := library.NewDesktop(func() (string, error) { return legacy, nil }, filepath.Join(root, "desktop.yaml"))
+	work := filepath.Join(root, "work.db")
+	p := library.Paths{Database: work, Download: filepath.Join(root, "download"), Kavita: filepath.Join(root, "kavita"), Network: library.Network{Delay: 2.5, Proxy: "http://localhost:1234"}}
+	if _, err := s.Configure(library.Setup{Mode: "create", Paths: p}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Open(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Configure(library.Setup{Mode: "open", Paths: library.Paths{Database: work}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Resume(); err != nil || s.Settings() != p {
+		t.Fatalf("重新打开后丢失配置: %+v %v", s.Settings(), err)
+	}
+	page, err := s.Search(1, "", "")
+	if err != nil || !page.Writable {
+		t.Fatal("工作库筛选结果不能退回只读")
+	}
+}
+
+func TestReadOnlySwitchKeepsSavedDownloadRootProtected(t *testing.T) {
+	root := t.TempDir()
+	legacy := makeLegacy(t, root, "")
+	s := library.NewDesktop(func() (string, error) { return legacy, nil }, filepath.Join(root, "desktop.yaml"))
+	source := filepath.Join(root, "download")
+	if err := os.Mkdir(source, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Configure(library.Setup{Mode: "create", Paths: library.Paths{Database: filepath.Join(root, "new.db"), Download: source}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Open(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Configure(library.Setup{Mode: "create", Paths: library.Paths{Database: filepath.Join(source, "unsafe.db")}}); err == nil {
+		t.Fatal("允许写入已配置的下载根")
+	}
+}
