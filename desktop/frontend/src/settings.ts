@@ -27,3 +27,4 @@ export const configure = (setup: Setup): Promise<Page> => Call.ByName(pkg + 'Ser
 export const preview = (path: string): Promise<Setup> => Call.ByName(pkg + 'Service.Preview', path)
 export const selectPath = (kind: string): Promise<string> => Call.ByName(pkg + 'Dialogs.Select', kind)
 export const reveal = (path: string): Promise<void> => Call.ByName(pkg + 'Dialogs.Reveal', path)
+export const revealPacked = (gid: string): Promise<void> => Call.ByName(pkg + 'Dialogs.RevealPacked', gid)

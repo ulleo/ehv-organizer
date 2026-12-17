@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onMounted } from 'vue'
+import { onMounted, ref } from 'vue'
+import { reveal, revealPacked } from './settings'
 import { useLibraryViews } from './editor'
 import SeriesMembership from './SeriesMembership.vue'
 import TagEditor from './TagEditor.vue'
@@ -16,6 +17,17 @@ const { item, form, load, error, saving, save, dirty, feedback } = session
 const fields = {
   title: '原标题', title_japanese: '日文标题', final_title: '整理后标题',
   sub_title: '子标题', category: '分类', language: '语言',
+}
+
+const directoryError = ref('')
+async function openDirectory(source?: string) {
+  directoryError.value = ''
+  try {
+    if (source !== undefined) await reveal(source)
+    else await revealPacked(props.gid)
+  } catch (cause) {
+    directoryError.value = cause instanceof Error ? cause.message : '无法打开目录，请核对路径。'
+  }
 }
 
 onMounted(load)
@@ -91,14 +103,22 @@ onMounted(load)
       </dl>
       <TagEditor v-if="writable" :session="session" />
       <dl class="border-t border-slate-100 pt-4">
-        <dt>源目录</dt><dd>{{ item.source_path || '未记录' }}</dd>
+        <dt>源目录</dt>
+        <dd>
+          {{ item.source_path || '未记录' }}
+          <button v-if="item.source_path" class="text-teal-800" aria-label="打开源目录"
+                  :disabled="!item.source_exists" @click="openDirectory(item.source_path)">打开</button>
+        </dd>
         <template v-if="!writable"><dt>目标分组</dt><dd>{{ item.target_folder && item.target_folder !== '_unknown' ? item.target_folder : '未分组' }}</dd></template>
         <dt>入库路径</dt>
         <dd>
           <p v-if="item.packed_path && item.status !== 'packed'" class="text-amber-800">上次打包位置，待重打</p>
           {{ item.packed_path || '尚未入库' }}
+          <button v-if="item.packed_path" class="text-teal-800" aria-label="打开目标目录"
+                  @click="openDirectory()">打开</button>
         </dd>
       </dl>
+      <p v-if="directoryError" role="alert" class="text-rose-800">{{ directoryError }}</p>
     </div>
     <footer v-if="item && writable" class="flex flex-wrap items-center gap-2 border-t border-slate-100 px-5 py-3">
       <span role="status" class="mr-auto text-xs text-slate-600">{{ feedback }} {{ dirty && !saving ? '有未保存修改' : '' }}</span>

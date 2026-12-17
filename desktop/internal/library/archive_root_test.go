@@ -297,3 +297,29 @@ func TestChangingLibraryVerifiesPackedBooksWithoutScanning(t *testing.T) {
 		})
 	}
 }
+
+func TestRevealPackedFolderUsesHistoricalRootAndBothSeparators(t *testing.T) {
+	s, p := rebuildSetup(t, `Artist\Book.cbz`)
+	priorCBZ(t, p.Kavita, ordinary)
+	s = switchArchiveRoot(t, s, t.TempDir())
+	var opened string
+	files := library.Dialogs{Library: s, OpenFolder: func(path string) error { opened = path; return nil }}
+	for _, rel := range []string{ordinary, `Artist\Book.cbz`} {
+		editPack(t, s, "UPDATE manga SET packed_path=?", rel)
+		opened = ""
+		if err := files.RevealPacked("ehv:42"); err != nil {
+			t.Fatal(err)
+		}
+		expected, err := filepath.EvalSymlinks(filepath.Join(p.Kavita, "Artist"))
+		if err != nil || opened != expected {
+			t.Fatalf("打开目录 %q，期望 %q", opened, expected)
+		}
+	}
+	for _, rel := range []string{"../foreign.cbz", "missing/Book.cbz", ""} {
+		editPack(t, s, "UPDATE manga SET packed_path=?", rel)
+		opened = ""
+		if err := files.RevealPacked("ehv:42"); err == nil || opened != "" {
+			t.Fatalf("打开越界或缺失的目录 %q", opened)
+		}
+	}
+}
