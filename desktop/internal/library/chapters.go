@@ -3,10 +3,11 @@ package library
 import (
 	"cmp"
 	"database/sql"
-	"fmt"
 	"math"
 	"strconv"
 	"strings"
+
+	"github.com/ulleo/ehv-organizer/desktop/internal/cbz"
 )
 
 type seriesEntry struct {
@@ -58,9 +59,9 @@ func (e seriesEntry) leaf(node TreeNode, subtitle string, special bool) *TreeNod
 	num, err := strconv.ParseFloat(strings.TrimSpace(chapter), 64)
 	integer := err == nil && !math.IsInf(num, 0) && math.Trunc(num) == num
 	if special {
-		if integer && num >= 0 {
+		if label := cbz.ChapterLabel(chapter, true); label != "" {
 			node.numbered = true
-			node.Name = strings.TrimSpace(fmt.Sprintf("SP%02.0f %s", num, node.Name))
+			node.Name = strings.TrimSpace(label + " " + node.Name)
 		}
 	} else {
 		if integer && strings.Contains(chapter, ".") {
