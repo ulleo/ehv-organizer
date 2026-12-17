@@ -3,6 +3,8 @@ package main
 import (
 	"embed"
 	"log"
+	"os"
+	"path/filepath"
 
 	"github.com/ulleo/ehv-organizer/desktop/internal/library"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -19,11 +21,30 @@ func chooseLibrary() (string, error) {
 		PromptForSingleSelection()
 }
 
+func choosePath(kind string) (string, error) {
+	dialog := application.Get().Dialog
+	if kind == "new" {
+		return dialog.SaveFile().SetFilename("workspace.db").CanCreateDirectories(false).PromptForSingleSelection()
+	}
+	dir := kind == "directory"
+	return dialog.OpenFile().CanChooseDirectories(dir).CanChooseFiles(!dir).CanCreateDirectories(false).PromptForSingleSelection()
+}
+
 func main() {
+	configDir, err := os.UserConfigDir()
+	if err != nil {
+		log.Fatal(err)
+	}
+	books := library.NewDesktop(chooseLibrary, filepath.Join(configDir, "EHV Organizer", "desktop.yaml"))
+	files := &library.Dialogs{Pick: choosePath, OpenFolder: func(path string) error {
+		return application.Get().Env.OpenFileManager(path, false)
+	}}
 	app := application.New(application.Options{
-		Name: "EHV Organizer",
+		Name:           "EHV Organizer",
+		SingleInstance: &application.SingleInstanceOptions{UniqueID: "com.github.ulleo.ehv-organizer"},
 		Services: []application.Service{
-			application.NewService(library.New(chooseLibrary)),
+			application.NewService(books),
+			application.NewService(files),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.BundledAssetFileServer(assets),

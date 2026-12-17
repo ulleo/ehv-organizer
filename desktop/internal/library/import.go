@@ -1,0 +1,165 @@
+package library
+
+import (
+	"crypto/sha256"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+)
+
+// Read only the offline original. First make a retained backup and restore
+// that backup to the new file. No SQL writes occur until recovery is verified.
+func (s *Service) importCopy(req Setup, p *Paths) error {
+	source, err := absolute(req.LegacyDatabase)
+	if err != nil {
+		return err
+	}
+	backup := p.Database + ".backup"
+	if req.LegacyConfig != "" {
+		legacy, err := s.Preview(req.LegacyConfig)
+		if err != nil {
+			return err
+		}
+		p.Network = legacy.Paths.Network
+		if source == "" {
+			source = legacy.LegacyDatabase
+		}
+		if err := isolate([]string{p.Database, backup, p.Kavita, s.settingsFile}, legacy.Paths.Download, legacy.Paths.Export, req.LegacyConfig); err != nil {
+			return err
+		}
+	}
+	if source == "" {
+		return errors.New("请选择旧版整理库文件。")
+	}
+	if err := isolate([]string{backup}, p.Download, p.Export, s.current.Download, s.current.Export, s.settingsFile); err != nil {
+		return err
+	}
+	if err := isolate([]string{p.Database, backup, s.settingsFile}, source); err != nil {
+		return err
+	}
+	original, err := inspect(source)
+	if err != nil {
+		return err
+	}
+	for _, entry := range original {
+		if err := isolate([]string{p.Database, backup, s.settingsFile, p.Kavita}, entry.Source); err != nil {
+			return err
+		}
+	}
+	if _, err := os.Lstat(p.Database); !os.IsNotExist(err) {
+		return errors.New("请选择未占用的工作库文件名。")
+	}
+	if err := copyVerified(source, backup); err != nil {
+		return fmt.Errorf("备份失败，请使用未占用的文件名：%w", err)
+	}
+	if err := copyVerified(backup, p.Database); err != nil {
+		return fmt.Errorf("恢复备份失败：%w", err)
+	}
+	restored, err := inspect(p.Database)
+	if err != nil || !maps.Equal(original, restored) {
+		return errors.New("恢复校验失败，原库及备份已保留。")
+	}
+	db, err := openWritable(p.Database)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if err := upgrade(db, original); err != nil {
+		return fmt.Errorf("升级失败，已保留原库及备份：%w", err)
+	}
+	return nil
+}
+
+func digest(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	sum := sha256.New()
+	if _, err := io.Copy(sum, f); err != nil {
+		return "", err
+	}
+	return string(sum.Sum(nil)), nil
+}
+
+func copyVerified(source, dest string) error {
+	input, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, input)
+	if err == nil {
+		err = out.Sync()
+	}
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	a, err := digest(source)
+	if err != nil {
+		return err
+	}
+	b, err := digest(dest)
+	if err != nil || a != b {
+		return errors.New("文件校验失败。")
+	}
+	return nil
+}
+
+type location struct {
+	Source string
+	Packed sql.NullString
+}
+
+func inspect(path string) (map[string]location, error) {
+	db, err := openReadOnly(path)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	if err := checkSchema(db, true); err != nil {
+		return nil, err
+	}
+	return checkLocations(db)
+}
+
+type sqliteReader interface {
+	QueryRow(string, ...any) *sql.Row
+	Query(string, ...any) (*sql.Rows, error)
+}
+
+func checkLocations(db sqliteReader) (map[string]location, error) {
+	var ok bool
+	if err := db.QueryRow("SELECT (SELECT integrity_check FROM pragma_integrity_check LIMIT 1)='ok' AND NOT EXISTS (SELECT * FROM pragma_foreign_key_check)").Scan(&ok); err != nil || !ok {
+		return nil, errors.New("整理库完整性或外键校验失败。")
+	}
+	rows, err := db.Query("SELECT gid,source_path,packed_path FROM manga")
+	if err != nil {
+		return nil, errors.New("不支持此数据库结构。")
+	}
+	defer rows.Close()
+	entries := make(map[string]location)
+	for rows.Next() {
+		var gid string
+		var item location
+		if err := rows.Scan(&gid, &item.Source, &item.Packed); err != nil {
+			return nil, err
+		}
+		if _, exists := entries[gid]; exists {
+			return nil, errors.New("整理库包含重复 GID。")
+		}
+		entries[gid] = item
+	}
+	return entries, rows.Err()
+}
