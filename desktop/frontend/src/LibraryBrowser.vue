@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { searchManga, type Page } from './library'
+import { provideLibraryViews } from './editor'
 import { states } from './status'
 import MangaTree from './MangaTree.vue'
 import MangaDetail from './MangaDetail.vue'
@@ -21,14 +22,19 @@ const counters = {
 }
 let request = 0
 
-async function search(number = 1, keyword = title.value) {
+let query = { number: page.value.page, keyword: '', keepDetail: true }
+provideLibraryViews(!!props.initial.writable, () => search(query.number, query.keyword, query.keepDetail))
+
+async function search(number = 1, keyword = title.value, keepDetail = false) {
+  query = { number, keyword, keepDetail }
   const current = ++request
   busy.value = true
   error.value = ''
   try {
     const result = await searchManga(number, keyword, status.value)
     if (current !== request) return
-    selected.value = ''
+    if (!keepDetail) selected.value = ''
+    query = { number: result.page, keyword, keepDetail: true }
     page.value = result
     appliedTitle.value = keyword
   } catch (cause) {
@@ -70,8 +76,8 @@ function filter(key: keyof typeof counters) {
     <div v-if="tree" class="flex min-h-0 flex-1 gap-4">
       <MangaTree />
     </div>
-    <p v-else-if="error" role="alert" class="text-sm text-rose-800">{{ error }}</p>
-    <div v-else class="flex min-h-0 flex-1 gap-4">
+    <p v-if="error" role="alert" class="text-sm text-rose-800">{{ error }}</p>
+    <div v-if="!tree" class="flex min-h-0 flex-1 gap-4">
       <MangaList :key="page.page" :data="page" :busy="busy" :selected="selected"
                  @change-page="search($event, appliedTitle)" @select="selected = $event" />
       <MangaDetail v-if="selected" :key="selected" :gid="selected" class="w-[42%]" @close="selected = ''" />

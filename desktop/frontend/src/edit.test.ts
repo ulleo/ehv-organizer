@@ -1,0 +1,233 @@
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { expect, test, vi } from 'vitest'
+import * as library from './library'
+import LibraryBrowser from './LibraryBrowser.vue'
+
+vi.mock('./library', () => ({
+  searchManga: vi.fn(), getDetail: vi.fn(), loadTree: vi.fn(),
+  saveManga: vi.fn(), setTagManual: vi.fn(),
+}))
+
+const book: library.Detail = {
+  gid: 'ehv:1', status: 'packed', title: '原题', final_title: '', has_token: true,
+  category: '漫画', language: '中文', updated_at: '2026-01-01T12:30:00',
+  title_japanese: '原題', sub_title: '', notes: '旧备注', target_folder: '作者',
+  source_path: '源目录', source_exists: true, packed_path: '作者/原题.cbz', is_special: false,
+  tags: [], series: [],
+}
+const other = { ...book, gid: 'ehv:2', title: '另一册' }
+
+async function click(wrapper: VueWrapper, label: string) {
+  const button = wrapper.findAll('button').find(el => el.text().includes(label))
+  expect(button, label).toBeDefined()
+  await button!.trigger('click')
+  await flushPromises()
+}
+
+function value(wrapper: VueWrapper, label: string) {
+  return wrapper.get<HTMLInputElement>('[aria-label="' + label + '"]')
+}
+
+async function open(writable = true) {
+  const initial: library.Page = {
+    name: 'work.db', writable, total: 2, page: 1, page_size: 20, items: [book, other],
+    stats: { total: 2, pending: 0, organized: 0, packed: 2, error: 0 },
+  }
+  vi.mocked(library.searchManga).mockResolvedValue(initial)
+  vi.mocked(library.getDetail).mockImplementation(async gid => gid === book.gid ? book : other)
+  const wrapper = mount(LibraryBrowser, { props: { initial } })
+  await click(wrapper, '原题')
+  return wrapper
+}
+
+test('只在工作库显示编辑器，保存后列表、统计和当前详情显示新状态和旧路径', async () => {
+  const readonly = await open(false)
+  expect(readonly.find('textarea').exists()).toBe(false)
+  const view = await open()
+  const saved: library.Detail = { ...book, status: 'organized', notes: '', final_title: '整理名' }
+  vi.mocked(library.saveManga).mockResolvedValue(saved)
+  vi.mocked(library.searchManga).mockResolvedValue({
+    name: 'work.db', writable: true, total: 2, page: 1, page_size: 20, items: [saved, other],
+    stats: { total: 2, pending: 0, organized: 1, packed: 1, error: 0 },
+  })
+  await value(view, '整理后标题').setValue('整理名')
+  await value(view, '备注').setValue('')
+  await click(view, '保存')
+  expect(view.find('[aria-label="漫画列表"]').text()).toContain('整理名')
+  expect(view.find('[aria-label="仪表盘"]').text()).toMatch(/已整理\s*1/)
+  expect(view.get('aside').text()).toContain('待重打')
+  expect(view.get('aside').text()).toContain('作者/原题.cbz')
+  expect(value(view, '备注').element.value).toBe('')
+})
+
+function deferred<T>() {
+  let resolve!: (data: T) => void
+  let reject!: (error: Error) => void
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail })
+  return { promise, resolve, reject }
+}
+
+test.each([true, false])('保存中改回原值并切换、重开，保留两本的草稿和最新状态，保存先返回 %s', async saveFirst => {
+  const view = await open()
+  const pending = deferred<library.Detail>()
+  const refresh = deferred<library.Detail>()
+  const saved = { ...book, notes: '确认', status: 'organized' as const }
+  vi.mocked(library.saveManga).mockReturnValueOnce(pending.promise)
+  await value(view, '备注').setValue('确认')
+  await click(view, '保存')
+  await value(view, '备注').setValue('旧备注')
+  await click(view, '另一册')
+  await value(view, '子标题').setValue('别册草稿')
+  vi.mocked(library.getDetail).mockReturnValueOnce(refresh.promise)
+  await click(view, '原题')
+  if (saveFirst) pending.resolve(saved)
+  else refresh.resolve(saved)
+  await flushPromises()
+  if (saveFirst) refresh.resolve(book)
+  else pending.resolve(saved)
+  await flushPromises()
+  expect(value(view, '备注').element.value).toBe('旧备注')
+  expect(value(view, '整理状态').element.value).toBe('organized')
+  expect(view.text()).toContain('有未保存修改')
+  await click(view, '另一册')
+  expect(value(view, '子标题').element.value).toBe('别册草稿')
+})
+
+const manual = { id: 8, namespace: 'artist', name: '手动', display_name: '', origin: 'manual' }
+const automatic = { ...manual, id: 9, name: '自动', origin: 'exhentai' }
+
+async function addTag(view: VueWrapper, name: string, namespace = 'artist') {
+  await value(view, '命名空间').setValue(namespace)
+  await value(view, '标签名称').setValue(name)
+  await view.get('aside form').trigger('submit')
+}
+
+test('标签按命名空间去重，新增手动标签，切换来源不会丢失未提交备注或降级', async () => {
+  const view = await open()
+  await addTag(view, '手动')
+  await addTag(view, ' 手动 ')
+  expect(view.text()).toContain('标签已存在')
+  await addTag(view, '手动', 'group')
+  expect(view.text()).toContain('group:手动')
+  await view.get('[aria-label="移除 group:手动"]').trigger('click')
+  const saved = { ...book, tags: [manual] }
+  vi.mocked(library.saveManga).mockResolvedValueOnce(saved)
+  await click(view, '保存')
+  expect(view.find('[aria-label="取消手动 artist:手动"]').exists()).toBe(true)
+  await value(view, '备注').setValue('草稿')
+  vi.mocked(library.setTagManual).mockResolvedValueOnce({ ...saved, tags: [{ ...manual, origin: '' }] })
+  await view.get('[aria-label="取消手动 artist:手动"]').trigger('click')
+  await flushPromises()
+  expect(view.find('[aria-label="标为手动 artist:手动"]').exists()).toBe(true)
+  expect(value(view, '备注').element.value).toBe('草稿')
+  expect(value(view, '整理状态').element.value).toBe('packed')
+})
+
+for (const saveFirst of [true, false]) {
+  test.each([true, false])('标签时间戳相同，保存先返回 ' + saveFirst + '，刷新包含已保存的手动标签 %s', async includesManual => {
+    const view = await open()
+    const save = deferred<library.Detail>()
+    const read = deferred<library.Detail>()
+    vi.mocked(library.saveManga).mockReturnValueOnce(save.promise)
+    await addTag(view, '手动')
+    await click(view, '保存')
+    await click(view, '关闭详情')
+    vi.mocked(library.getDetail).mockReturnValueOnce(read.promise)
+    await click(view, '原题')
+    const saved = { ...book, tags: [manual] }
+    const snapshot = { ...book, tags: includesManual ? [manual, automatic] : [automatic] }
+    if (saveFirst) save.resolve(saved)
+    else read.resolve(snapshot)
+    await flushPromises()
+    if (saveFirst) read.resolve(snapshot)
+    else save.resolve(saved)
+    await flushPromises()
+    expect(view.text()).toContain('artist:手动')
+    expect(view.text().includes('artist:自动')).toBe(includesManual)
+    expect(view.text()).not.toContain('有未保存修改')
+  })
+}
+
+test('从目录树保存后保留选中的作品和未完成的标签，刷新父目录及当前作品状态', async () => {
+  const view = await open()
+  vi.mocked(library.loadTree).mockResolvedValueOnce([
+    { name: '作者', status: 'packed', children: [{ name: '原题', status: 'packed', gid: book.gid }] },
+  ]).mockResolvedValueOnce([
+    { name: '作者', status: 'organized', children: [{ name: '新标题', status: 'organized', gid: book.gid }] },
+  ])
+  await click(view, '目录树')
+  await click(view, '作者')
+  await click(view, '原题')
+  await value(view, '整理后标题').setValue('新标题')
+  await value(view, '标签名称').setValue('输入中')
+  vi.mocked(library.saveManga).mockResolvedValueOnce({ ...book, final_title: '新标题', status: 'organized' })
+  await click(view, '保存')
+  const tree = view.get('[aria-label="漫画目录树"]')
+  expect(tree.text()).toContain('作者已整理')
+  expect(tree.get('[aria-current="true"]').text()).toContain('新标题')
+  expect(value(view, '标签名称').element.value).toBe('输入中')
+})
+
+test.each([true, false])('失败后重试保留备注与新增标签，刷新先返回 %s', async readFirst => {
+  const view = await open()
+  const save = deferred<library.Detail>()
+  const read = deferred<library.Detail>()
+  vi.mocked(library.saveManga).mockReturnValueOnce(save.promise)
+  await addTag(view, '手动')
+  await value(view, '备注').setValue('待重试')
+  await click(view, '保存')
+  await click(view, '关闭详情')
+  vi.mocked(library.getDetail).mockReturnValueOnce(read.promise)
+  await click(view, '原题')
+  const snapshot: library.Detail = { ...book, title: '后台标题', tags: [automatic], status: 'organized' }
+  if (readFirst) read.resolve(snapshot)
+  else save.reject(new Error('写入失败'))
+  await flushPromises()
+  if (readFirst) save.reject(new Error('写入失败'))
+  else read.resolve(snapshot)
+  await flushPromises()
+  expect(view.text()).toContain('保存失败')
+  expect(view.text()).toContain('artist:手动')
+  expect(view.text()).toContain('artist:自动')
+  expect(value(view, '备注').element.value).toBe('待重试')
+  expect(value(view, '原标题').element.value).toBe('后台标题')
+  vi.mocked(library.saveManga).mockImplementationOnce(async (_gid, patch) => ({
+    ...snapshot, notes: patch.notes ?? '', tags: patch.tags?.some(t => t.name === manual.name) ? [automatic, manual] : [],
+  }))
+  await click(view, '保存修改')
+  expect(view.text()).not.toContain('有未保存修改')
+  expect(view.text()).toContain('artist:手动')
+  expect(view.text()).toContain('artist:自动')
+  expect(value(view, '备注').element.value).toBe('待重试')
+})
+
+test('刷新中保存后，迟到的旧详情不能覆盖新状态、备注和标签', async () => {
+  const view = await open()
+  const late = deferred<library.Detail>()
+  await value(view, '备注').setValue('新备注')
+  await click(view, '关闭详情')
+  vi.mocked(library.getDetail).mockReturnValueOnce(late.promise)
+  await click(view, '原题')
+  vi.mocked(library.saveManga).mockResolvedValueOnce({ ...book, notes: '新备注', status: 'organized', tags: [automatic] })
+  await click(view, '保存修改')
+  late.resolve(book)
+  await flushPromises()
+  expect(value(view, '备注').element.value).toBe('新备注')
+  expect(value(view, '整理状态').element.value).toBe('organized')
+  expect(view.text()).toContain('artist:自动')
+})
+
+test('正在保存旧书时切到另一册，保留当前作品的草稿和选择', async () => {
+  const view = await open()
+  const save = deferred<library.Detail>()
+  vi.mocked(library.saveManga).mockReturnValueOnce(save.promise)
+  await value(view, '备注').setValue('第一册')
+  await click(view, '保存修改')
+  await click(view, '另一册')
+  await value(view, '备注').setValue('第二册草稿')
+  save.resolve({ ...book, notes: '第一册', status: 'organized' })
+  await flushPromises()
+  expect(value(view, '原标题').element.value).toBe('另一册')
+  expect(value(view, '备注').element.value).toBe('第二册草稿')
+  expect(value(view, '整理状态').element.value).toBe('packed')
+})

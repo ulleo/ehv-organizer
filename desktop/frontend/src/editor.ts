@@ -1,0 +1,203 @@
+import { computed, inject, onUnmounted, provide, ref, type InjectionKey } from 'vue'
+import { getDetail, saveManga, setTagManual, type Detail, type Editable, type MangaEdit, type Tag } from './library'
+
+const keys = ['title', 'title_japanese', 'final_title', 'sub_title', 'category', 'language', 'notes', 'status'] as const
+
+interface Submission {
+  original: Detail
+  patch: MangaEdit
+  saved?: Detail
+}
+
+// Compare ISO timestamps directly to retain the legacy microseconds.
+function reconcile(original: Detail, saved: Detail, read: Detail) {
+  if (saved.updated_at && read.updated_at && saved.updated_at !== read.updated_at) {
+    return saved.updated_at > read.updated_at ? saved : read
+  }
+  if (read === original) return saved
+  const merged = { ...read }
+  // A background fetch retains manual tags. A snapshot without a newly
+  // confirmed manual tag therefore predates this save even if timestamps tie.
+  const old = new Map(original.tags.map(t => [keyOf(t), t]))
+  const incoming = new Map(read.tags.map(t => [keyOf(t), t]))
+  const confirmed = new Map(saved.tags.map(t => [keyOf(t), t]))
+  if (saved.tags.some(t => t.origin === 'manual' && !old.has(keyOf(t)) && !incoming.has(keyOf(t)))) {
+    merged.tags = saved.tags
+  } else {
+    merged.tags = read.tags.filter(t => !old.has(keyOf(t)) || confirmed.has(keyOf(t))).map(t => {
+      const result = confirmed.get(keyOf(t))
+      return result && old.get(keyOf(t))?.origin === t.origin ? result : t
+    })
+  }
+  for (const key of keys) {
+    if (read[key] === original[key]) Object.assign(merged, { [key]: saved[key] })
+  }
+  return merged
+}
+
+function tagKey({ namespace, name }: Tag) {
+  return { namespace, name }
+}
+
+function keyOf(tag: Tag) {
+  return JSON.stringify([tag.namespace, tag.name])
+}
+
+type TagChanges = Map<string, Tag | null>
+
+function applyTags(original: Tag[], edits: TagChanges) {
+  const result = new Map(original.map(t => [keyOf(t), t]))
+  for (const [key, tag] of edits) {
+    if (!tag) result.delete(key)
+    else if (!result.has(key)) result.set(key, tag)
+  }
+  return [...result.values()]
+}
+
+function createEditor(gid: string, changed: () => void) {
+  const item = ref<Detail>()
+  const form = ref<Editable>()
+  const error = ref('')
+  const saving = ref(false)
+  const feedback = ref('')
+  const namespace = ref('')
+  const name = ref('')
+  const submitting = ref<TagChanges>(new Map())
+  const edits = ref<TagChanges>(new Map())
+  const baselineTags = computed(() => applyTags(item.value?.tags ?? [], submitting.value))
+  const tags = computed(() => applyTags(baselineTags.value, edits.value))
+  let revision = 0
+  let pending: Submission | undefined
+
+  // Keep input relative to what the user saw, including the submitted
+  // value if they edited it back to the previous value during a save.
+  function receive(next: Detail, confirmed?: Submission) {
+    const baseline = { ...item.value, ...confirmed?.patch }
+    const fields: Editable = { ...next }
+    for (const key of keys) {
+      if (form.value && (pending?.patch[key] !== undefined || form.value[key] !== baseline[key])) {
+        Object.assign(fields, { [key]: form.value[key] })
+      }
+    }
+    form.value = fields
+    item.value = next
+  }
+
+  async function load() {
+    const current = ++revision
+    const submission = pending
+    error.value = ''
+    try {
+      const detail = await getDetail(gid)
+      if (current !== revision) return
+      receive(submission?.saved ? reconcile(submission.original, submission.saved, detail) : detail)
+    } catch (cause) {
+      if (current === revision) error.value = cause instanceof Error ? cause.message : '无法加载详情。'
+    }
+  }
+
+  function editTag(tag: Tag, remove: boolean) {
+    const key = keyOf(tag)
+    const existed = baselineTags.value.some(t => keyOf(t) === key)
+    if (existed === remove) edits.value.set(key, remove ? null : tag)
+    else edits.value.delete(key)
+    feedback.value = ''
+  }
+
+  function addTag() {
+    const tag = { namespace: namespace.value.trim(), name: name.value.trim(), id: 0, display_name: '', origin: 'manual' }
+    if (!tag.namespace || !tag.name) {
+      feedback.value = '请输入标签命名空间和名称。'
+      return
+    }
+    if (tags.value.some(t => keyOf(t) === keyOf(tag))) {
+      feedback.value = '标签已存在。'
+      return
+    }
+    editTag(tag, false)
+    name.value = ''
+  }
+
+  const changes = computed(() => Object.fromEntries(
+    keys.filter(k => item.value?.[k] !== form.value?.[k]).map(k => [k, form.value![k]]),
+  ))
+  const dirty = computed(() => edits.value.size > 0 || Object.keys(changes.value).length > 0)
+
+  async function save(toggle?: Tag) {
+    if (saving.value || !item.value) return
+    const patch: MangaEdit = toggle ? {} : { ...changes.value }
+    if (!toggle && edits.value.size) {
+      patch.tags = tags.value.map(tagKey)
+      patch.original_tags = item.value.tags.map(tagKey)
+      submitting.value = edits.value
+      edits.value = new Map()
+    }
+    const submission: Submission = { original: item.value, patch }
+    pending = submission
+    ++revision
+    saving.value = true
+    feedback.value = ''
+    try {
+      submission.saved = toggle
+        ? await setTagManual(gid, tagKey(toggle), toggle.origin !== 'manual')
+        : await saveManga(gid, submission.patch)
+      pending = undefined
+      receive(reconcile(submission.original, submission.saved, item.value), submission)
+      feedback.value = toggle ? '已更新标签来源' : '已保存'
+      changed()
+    } catch (cause) {
+      edits.value = new Map([...submitting.value, ...edits.value])
+      feedback.value = '保存失败，请重试。' + (cause instanceof Error ? cause.message : '')
+    } finally {
+      pending = undefined
+      submitting.value = new Map()
+      saving.value = false
+    }
+  }
+
+  return { item, form, load, error, saving, save, dirty, feedback, tags, editTag, addTag, namespace, name }
+}
+
+export type Editor = ReturnType<typeof createEditor>
+const viewsKey: InjectionKey<{
+  writable: boolean
+  editor: (gid: string) => Editor
+  refresh: () => Promise<void>
+  registerTree: (load: () => Promise<void>) => void
+}> = Symbol('library')
+
+export function provideLibraryViews(writable: boolean, reloadPage: () => Promise<void>) {
+  // App remounts LibraryBrowser when switching databases.
+  const drafts = new Map<string, Editor>()
+  let active: Editor | undefined
+  let reloadTree: (() => Promise<void>) | undefined
+
+  async function refresh(detail = true) {
+    await Promise.all([reloadPage(), reloadTree?.(), detail && active?.load()])
+  }
+
+  function registerTree(load: () => Promise<void>) {
+    reloadTree = load
+    onUnmounted(() => { reloadTree = undefined })
+  }
+
+  function editor(gid: string) {
+    // A save already returns the confirmed detail inside its transaction.
+    const session = drafts.get(gid) ?? createEditor(gid, () => refresh(false))
+    drafts.set(gid, session)
+    active = session
+    onUnmounted(() => {
+      if (active === session) active = undefined
+      if (!session.saving.value && !session.dirty.value && !session.name.value) drafts.delete(gid)
+    })
+    return session
+  }
+
+  const views = { writable, editor, registerTree, refresh: () => refresh() }
+  provide(viewsKey, views)
+  return views
+}
+
+export function useLibraryViews() {
+  return inject(viewsKey)!
+}
