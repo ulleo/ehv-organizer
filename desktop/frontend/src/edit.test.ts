@@ -405,3 +405,13 @@ test('手动新增标签撞上同名刷新时，草稿和保存结果都保留�
   expect(view.find('[aria-label="取消手动 artist:手动"]').exists()).toBe(true)
   expect(view.find('[aria-label="标为手动 artist:自动"]').exists()).toBe(true)
 })
+
+test('从详情打开已有目录，源缺失时仍可尝试打开旧件所在目录', async () => {
+  const view = await open()
+  expect(view.get('[aria-label="打开源目录"]').attributes('disabled')).toBeUndefined()
+  await click(view, '关闭详情')
+  vi.mocked(library.getDetail).mockResolvedValueOnce({ ...book, source_exists: false, status: 'organized' })
+  await click(view, '原题')
+  expect(view.get('[aria-label="打开源目录"]').attributes('disabled')).toBeDefined()
+  expect(view.get('[aria-label="打开目标目录"]').attributes('disabled')).toBeUndefined()
+})

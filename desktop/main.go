@@ -33,7 +33,7 @@ func main() {
 		log.Fatal(err)
 	}
 	books := library.NewDesktop(chooseLibrary, filepath.Join(configDir, "EHV Organizer", "desktop.yaml"))
-	files := &library.Dialogs{Pick: choosePath, OpenFolder: func(path string) error {
+	files := &library.Dialogs{Library: books, Pick: choosePath, OpenFolder: func(path string) error {
 		return application.Get().Env.OpenFileManager(path, false)
 	}}
 	app := application.New(application.Options{
