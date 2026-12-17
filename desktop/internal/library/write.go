@@ -66,24 +66,26 @@ func (s *Service) checkWorking(p Paths) (os.FileInfo, error) {
 	if err := checkSchema(db, false); err != nil {
 		return nil, err
 	}
+
+	return file, protectSources(db, p.Database, p.Kavita, s.settingsFile)
+}
+
+func protectSources(db *sql.DB, outputs ...string) error {
 	rows, err := db.Query("SELECT DISTINCT source_path FROM manga WHERE source_path<>''")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
 	var sources []string
 	for rows.Next() {
 		var source string
 		if err := rows.Scan(&source); err != nil {
-			return nil, err
+			return err
 		}
 		sources = append(sources, source)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return err
 	}
-	if err := isolate([]string{p.Database, p.Kavita, s.settingsFile}, sources...); err != nil {
-		return nil, err
-	}
-	return file, nil
+	return isolate(outputs, sources...)
 }

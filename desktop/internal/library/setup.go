@@ -42,6 +42,13 @@ func (s *Service) Configure(req Setup) (*Page, error) {
 	if err := s.validatePaths(p); err != nil {
 		return nil, err
 	}
+	saved, err := s.savedPaths()
+	if err != nil {
+		return nil, err
+	}
+	if err := isolate([]string{p.Database, p.Database + ".backup", p.Kavita, s.settingsFile}, saved.Download, saved.Export); err != nil {
+		return nil, err
+	}
 	switch req.Mode {
 	case "create":
 		if err := createDatabase(p.Database); err != nil {
@@ -52,6 +59,12 @@ func (s *Service) Configure(req Setup) (*Page, error) {
 			return nil, err
 		}
 	case "open":
+		if saved.Database == p.Database {
+			if p == (Paths{Database: p.Database}) {
+				p = saved
+			}
+			p.Network = saved.Network
+		}
 	case "save":
 		p.Network = s.current.Network
 		if p.Database != s.current.Database {
@@ -77,9 +90,6 @@ func createDatabase(path string) error {
 	}
 	_, err = db.Exec(schema)
 	db.Close()
-	if err != nil {
-		return err
-	}
 	return err
 }
 

@@ -21,7 +21,11 @@ type Stats struct {
 func (s *Service) Search(number int, title, status string) (*Page, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return queryPage(s.path, number, title, status)
+	page, err := queryPage(s.path, number, title, status)
+	if err == nil {
+		page.Writable = s.identity != nil
+	}
+	return page, err
 }
 
 func readPage(path string, number int) (*Page, error) {

@@ -92,11 +92,24 @@ func isolate(outputs []string, sources ...string) error {
 }
 
 func (s *Service) validatePaths(p Paths) error {
+	if info, err := os.Lstat(s.settingsFile); err == nil && (!info.Mode().IsRegular() || !singleLink(s.settingsFile, info)) {
+		return errors.New("桌面设置不可使用符号链接或硬链接。")
+	}
 	if err := isolate([]string{p.Database, s.settingsFile, p.Kavita}, p.Download, p.Export, s.current.Download, s.current.Export); err != nil {
 		return err
 	}
 	if err := isolate([]string{p.Database}, s.settingsFile); err != nil {
 		return errors.New("请将桌面设置和工作库分开存放。")
+	}
+	if s.path != "" && s.path != p.Database {
+		db, err := openReadOnly(s.path)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		if err := protectSources(db, p.Database, p.Database+".backup", p.Kavita, s.settingsFile); err != nil {
+			return err
+		}
 	}
 	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
 		if _, err := os.Lstat(p.Database + suffix); !os.IsNotExist(err) {
