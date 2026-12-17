@@ -14,6 +14,7 @@ type TreeNode struct {
 	chapterOrder float64
 	numbered     bool
 	Name         string      `json:"name"`
+	SearchTitles []string    `json:"search_titles,omitempty"`
 	Status       string      `json:"status"`
 	GID          string      `json:"gid,omitempty"`
 	Ambiguous    bool        `json:"ambiguous,omitempty"`
@@ -112,8 +113,8 @@ func (s *Service) Tree() ([]*TreeNode, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.Query(`SELECT gid,coalesce(nullif(final_title,''),title),status,coalesce(target_folder,''),
-        coalesce(sub_title,''), ` + specialColumn(db) + ` FROM manga ORDER BY rowid`)
+	rows, err := db.Query(`SELECT gid,title,coalesce(title_japanese,''),coalesce(final_title,''),coalesce(sub_title,''),
+        status,coalesce(target_folder,''), ` + specialColumn(db) + ` FROM manga ORDER BY rowid`)
 	if err != nil {
 		return nil, unsupported
 	}
@@ -134,13 +135,23 @@ func (s *Service) Tree() ([]*TreeNode, error) {
 	series := map[seriesKey]*TreeNode{}
 	for rows.Next() {
 		var node TreeNode
-		var folder, subtitle string
+		var title, japanese, final, subtitle, folder string
 		var special bool
-		if err := rows.Scan(&node.GID, &node.Name, &node.Status, &folder, &subtitle, &special); err != nil {
+		if err := rows.Scan(&node.GID, &title, &japanese, &final, &subtitle, &node.Status, &folder, &special); err != nil {
 			return nil, unsupported
 		}
+		node.Name = cmp.Or(final, title)
+		// Series labels can replace the display name, so collect other titles after formatting each leaf.
+		addLeaf := func(parent, leaf *TreeNode) {
+			for _, value := range []string{title, japanese, final, subtitle} {
+				if value != "" && value != leaf.Name && !slices.Contains(leaf.SearchTitles, value) {
+					leaf.SearchTitles = append(leaf.SearchTitles, value)
+				}
+			}
+			parent.add(leaf)
+		}
 		if node.Status == "pending" {
-			pending.add(&node)
+			addLeaf(pending, &node)
 			continue
 		}
 		tags := authors[node.GID]
@@ -150,7 +161,7 @@ func (s *Service) Tree() ([]*TreeNode, error) {
 		}
 		dir := folderFor(folder)
 		if folder == "_unknown" || len(memberships[node.GID]) == 0 {
-			dir.add(&node)
+			addLeaf(dir, &node)
 			continue
 		}
 		for _, member := range memberships[node.GID] {
@@ -158,7 +169,7 @@ func (s *Service) Tree() ([]*TreeNode, error) {
 			if series[key] == nil {
 				series[key] = &TreeNode{Name: member.name, SeriesID: member.id}
 			}
-			series[key].add(member.leaf(node, subtitle, special))
+			addLeaf(series[key], member.leaf(node, subtitle, special))
 		}
 	}
 	if rows.Err() != nil {

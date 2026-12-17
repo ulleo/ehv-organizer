@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { loadTree, moveToFolder, type TreeNode } from './library'
 import SeriesPanel from './SeriesPanel.vue'
 import DirectoryPanel from './DirectoryPanel.vue'
@@ -9,9 +9,34 @@ import { useLibraryViews } from './editor'
 import { useTasks } from './tasks'
 import { states } from './status'
 
-const roots = ref<TreeNode[]>()
-const selected = ref<TreeNode>()
+const props = defineProps<{ keyword: string; status: TreeNode['status'] }>()
+const roots = shallowRef<TreeNode[]>()
+const selected = shallowRef<TreeNode>()
 const error = ref('')
+
+// Filter the displayed rows only. Directory actions always use the full node.
+const matches = computed(() => {
+  const query = props.keyword.toLowerCase()
+  const status = props.status
+  if (!query && !status) return
+  const visible = new Set<TreeNode>()
+  function visit(node: TreeNode) {
+    let titleMatch = !query || node.name.toLowerCase().includes(query)
+      || (node.name === '_unknown' && !node.gid && '未分组'.includes(query))
+      || !!node.search_titles?.some(title => title.toLowerCase().includes(query))
+    let statusMatch = !status || node.status === status
+    // As in the legacy tree, different children can satisfy the two filters.
+    for (const child of node.children ?? []) {
+      const found = visit(child)
+      titleMatch ||= found.titleMatch
+      statusMatch ||= found.statusMatch
+    }
+    if (titleMatch && statusMatch) visible.add(node)
+    return { titleMatch, statusMatch }
+  }
+  roots.value?.forEach(visit)
+  return visible
+})
 
 let revision = 0
 
@@ -44,6 +69,14 @@ const moving = ref(false)
 const moveError = ref('')
 const movable = computed(() => writable && !moving.value && !tasks?.running.value)
 let dragging: string | undefined
+const revealFolders = ref(false)
+let revealTimer: ReturnType<typeof setTimeout> | undefined
+
+function endDrag() {
+  clearTimeout(revealTimer)
+  dragging = undefined
+  revealFolders.value = false
+}
 
 function beginDrag(event: DragEvent) {
   if (!movable.value) return
@@ -52,6 +85,8 @@ function beginDrag(event: DragEvent) {
     event.dataTransfer.effectAllowed = 'move'
     event.dataTransfer.setData('application/x-ehv-gid', dragging)
   }
+  // Let the WebView capture the drag image before revealing other folders.
+  if (dragging && matches.value) revealTimer = setTimeout(() => { revealFolders.value = true }, 0)
 }
 
 function destination(event: DragEvent) {
@@ -61,7 +96,7 @@ function destination(event: DragEvent) {
 async function drop(event: DragEvent) {
   const folder = destination(event)
   const gid = dragging
-  dragging = undefined
+  endDrag()
   if (!folder || !gid) return
   moving.value = true
   moveError.value = ''
@@ -77,6 +112,7 @@ async function drop(event: DragEvent) {
 
 registerTree(load)
 onMounted(load)
+onUnmounted(endDrag)
 </script>
 
 <template>
@@ -84,9 +120,11 @@ onMounted(load)
     <p v-if="error" role="alert" class="text-sm text-rose-800">{{ error }} <button class="secondary" @click="load">重试</button></p>
     <p v-else-if="!roots" role="status" class="text-sm text-slate-600">正在读取目录…</p>
     <p v-if="moveError" role="alert" class="text-sm text-rose-800">{{ moveError }}</p>
-    <ul v-if="roots && !error" @dragstart="beginDrag" @dragend="dragging = undefined"
+    <p v-if="roots && !error && matches?.size === 0" role="status" class="p-3 text-center text-sm text-slate-600">没有匹配的目录或漫画</p>
+    <ul v-if="roots && !error" @dragstart="beginDrag" @dragend="endDrag"
         @dragover="destination($event) && $event.preventDefault()" @drop.prevent="drop">
-      <TreeBranch v-for="(node, index) in roots" :key="index" :movable="movable" :node="node" :selected="selected" @select="selected = $event" />
+      <TreeBranch v-for="(node, index) in roots" :key="index" :movable="movable" :node="node" :selected="selected"
+                  :matches="matches" :reveal-folders="revealFolders" @select="selected = $event" />
     </ul>
   </nav>
   <MangaDetail v-if="selected?.gid" :key="selected.gid" class="w-[52%]" :gid="selected.gid" @close="selected = undefined" />

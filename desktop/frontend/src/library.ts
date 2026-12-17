@@ -60,6 +60,7 @@ export function getDetail(gid: string): Promise<Detail> {
 
 export interface TreeNode {
   name: string
+  search_titles?: string[]
   status: Manga['status'] | ''
   series_id?: number
   gid?: string
