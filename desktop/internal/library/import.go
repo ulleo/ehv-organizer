@@ -39,6 +39,7 @@ func (s *Service) importCopy(req Setup, p *Paths) error {
 		if err := s.checkDownloads(*p, legacy.Paths.Download, legacy.Paths.Export, req.LegacyConfig); err != nil {
 			return err
 		}
+		s.rememberDownloads(legacy.Paths.Download)
 		s.remember(legacy.Paths.Download, legacy.Paths.Export)
 	}
 	if source == "" {

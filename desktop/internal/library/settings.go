@@ -12,9 +12,10 @@ import (
 )
 
 type profile struct {
-	Sources []string `yaml:"protected_sources,omitempty"`
-	Desktop bool     `yaml:"desktop"`
-	Paths   Paths    `yaml:"paths"`
+	Downloads []string `yaml:"protected_downloads,omitempty"`
+	Sources   []string `yaml:"protected_sources,omitempty"`
+	Desktop   bool     `yaml:"desktop"`
+	Paths     Paths    `yaml:"paths"`
 }
 
 func (s *Service) checkKnownSources(p Paths) error {
@@ -22,6 +23,13 @@ func (s *Service) checkKnownSources(p Paths) error {
 		return errors.New("备份只能只读打开，请导入到新的工作库文件。")
 	}
 	sources := slices.Collect(maps.Keys(s.sources))
+	for _, root := range s.downloads {
+		if root != p.Download {
+			if err := s.checkDownloads(p, root); err != nil {
+				return err
+			}
+		}
+	}
 	return s.checkDownloads(p, p.Download, append(sources, p.Export)...)
 }
 
@@ -34,8 +42,18 @@ func (s *Service) checkDownloads(p Paths, download string, sources ...string) er
 			return err
 		}
 		for _, entry := range entries {
-			if entry.Type()&os.ModeSymlink != 0 {
+			switch {
+			case entry.Type()&os.ModeSymlink != 0:
 				aliases = append(aliases, filepath.Join(download, entry.Name()))
+			case entry.Type()&os.ModeIrregular != 0:
+				// Go 1.23+ reports Windows directory junctions as irregular.
+				// EvalSymlinks alone does not resolve their physical target.
+				path := filepath.Join(download, entry.Name())
+				if target, err := os.Readlink(path); err == nil {
+					aliases = append(aliases, target)
+				} else if info, statErr := os.Stat(path); statErr != nil || info.IsDir() {
+					return err
+				}
 			}
 		}
 	}
@@ -46,6 +64,14 @@ func (s *Service) checkDownloads(p Paths, download string, sources ...string) er
 	}
 	s.remember(aliases...)
 	return nil
+}
+
+func (s *Service) rememberDownloads(roots ...string) {
+	for _, root := range roots {
+		if root != "" && !slices.Contains(s.downloads, root) {
+			s.downloads = append(s.downloads, root)
+		}
+	}
 }
 
 func (s *Service) Settings() Paths {
@@ -74,6 +100,8 @@ func (s *Service) savedPaths() (Paths, error) {
 		return Paths{}, errors.New("无法读取桌面设置，请重新选择工作库。")
 	}
 	s.savedSources = len(saved.Sources)
+	s.rememberDownloads(saved.Downloads...)
+	s.rememberDownloads(saved.Paths.Download)
 	s.remember(saved.Sources...)
 	s.remember(saved.Paths.Download, saved.Paths.Export)
 	if saved.Paths.Database != s.path {
@@ -85,7 +113,7 @@ func (s *Service) savedPaths() (Paths, error) {
 }
 
 func (s *Service) saveProfile(path string, p Paths) error {
-	data, err := yaml.Marshal(profile{Desktop: true, Paths: p, Sources: slices.Sorted(maps.Keys(s.sources))})
+	data, err := yaml.Marshal(profile{Desktop: true, Paths: p, Sources: slices.Sorted(maps.Keys(s.sources)), Downloads: s.downloads})
 	if err != nil {
 		return err
 	}
