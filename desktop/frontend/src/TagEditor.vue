@@ -28,7 +28,7 @@ watch([name, namespace, focused], ([raw, ns, active], _, cleanup) => {
   const timer = setTimeout(async () => {
     try {
       const results = await searchTags(raw.trim(), ns.trim())
-      if (!cancelled) suggestions.value = results
+      if (!cancelled) suggestions.value = results ?? []
     } catch {
       // Lookup is optional. The user can still add the raw name.
     }

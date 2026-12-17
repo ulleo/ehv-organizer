@@ -1,12 +1,16 @@
-import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { expect, test, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { afterEach, expect, test, vi } from 'vitest'
 import * as library from './library'
 import LibraryBrowser from './LibraryBrowser.vue'
 
 vi.mock('./library', () => ({
-  searchManga: vi.fn(), tagNamespaces: vi.fn(), searchTags: vi.fn(), getDetail: vi.fn(), loadTree: vi.fn(),
+  searchManga: vi.fn(), getDetail: vi.fn(), loadTree: vi.fn(),
+  tagNamespaces: vi.fn(async () => []), searchTags: vi.fn(async () => []),
   saveManga: vi.fn(), setTagManual: vi.fn(), packManga: vi.fn(),
 }))
+
+enableAutoUnmount(afterEach)
+afterEach(() => { vi.resetAllMocks() })
 
 const book: library.Detail = {
   gid: 'ehv:1', status: 'packed', title: '原题', final_title: '', has_token: true,
@@ -148,7 +152,9 @@ for (const saveFirst of [true, false]) {
   })
 }
 
-test('从目录树保存后保留选中的作品和未完成的标签，刷新父目录及当前作品状态', async () => {
+test('从目录树保存后保留选中的作品和未完成的标签，刷新父目录及当前作品状态', async ({ onTestFinished }) => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  onTestFinished(() => { vi.useRealTimers() })
   const view = await open()
   vi.mocked(library.loadTree).mockResolvedValueOnce([
     { name: '作者', status: 'packed', children: [{ name: '原题', status: 'packed', gid: book.gid }] },
@@ -159,7 +165,11 @@ test('从目录树保存后保留选中的作品和未完成的标签，刷新�
   await click(view, '作者')
   await click(view, '原题')
   await value(view, '整理后标题').setValue('新标题')
+  // Reproduce the missing mock response that previously escaped into the next test.
+  vi.mocked(library.searchTags).mockImplementationOnce(vi.fn())
   await value(view, '标签名称').setValue('输入中')
+  await vi.advanceTimersByTimeAsync(250)
+  expect(value(view, '标签名称').attributes('aria-expanded')).toBe('false')
   vi.mocked(library.saveManga).mockResolvedValueOnce({ ...book, final_title: '新标题', status: 'organized' })
   await click(view, '保存')
   const tree = view.get('[aria-label="漫画目录树"]')
@@ -295,7 +305,6 @@ test('标签联想按译名选择并显示原名、使用数，保存后合并�
   expect(view.get('[aria-label="取消手动 artist:homura"]').text()).toBe('手动')
   expect(value(view, '备注').element.value).toBe('待保存')
   expect(view.text()).not.toContain('有未保存修改')
-  view.unmount()
 })
 
 test('标签联想筛选库内自定义命名空间，忽略旧查询，键盘可选择原名或继续手动添加', async ({ onTestFinished }) => {
@@ -336,7 +345,6 @@ test('标签联想筛选库内自定义命名空间，忽略旧查询，键盘�
   await name.trigger('keydown', { key: 'ArrowDown' })
   await name.trigger('keydown', { key: 'Enter' })
   expect(view.find('[aria-label="移除 custom:hom"]').exists()).toBe(true)
-  view.unmount()
 })
 
 test('标签联想在查询中按 Escape 后保持关闭，搜索失败仍可提交手动名称', async ({ onTestFinished }) => {
@@ -359,5 +367,24 @@ test('标签联想在查询中按 Escape 后保持关闭，搜索失败仍可提
   await vi.advanceTimersByTimeAsync(250)
   await view.get('aside form').trigger('submit')
   expect(view.text()).toContain('artist:本地名称')
-  view.unmount()
+})
+
+test('关闭详情时取消防抖，未完成的联想返回后不覆盖另一本的输入', async ({ onTestFinished }) => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  onTestFinished(() => { vi.useRealTimers() })
+  const view = await open()
+  const late = deferred<library.TagSuggestion[]>()
+  vi.mocked(library.searchTags).mockReturnValueOnce(late.promise).mockResolvedValueOnce([suggestion])
+  await value(view, '标签名称').setValue('查询中')
+  await vi.advanceTimersByTimeAsync(250)
+  await value(view, '标签名称').setValue('还在输入')
+  await click(view, '关闭详情')
+  await vi.advanceTimersByTimeAsync(250)
+  await click(view, '另一册')
+  await value(view, '标签名称').setValue('小暑')
+  await vi.advanceTimersByTimeAsync(250)
+  late.resolve([])
+  await flushPromises()
+  expect(view.text()).toContain('小暑 (homura)')
+  expect(value(view, '标签名称').element.value).toBe('小暑')
 })
