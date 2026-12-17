@@ -9,15 +9,16 @@ import (
 	"path/filepath"
 
 	"github.com/ulleo/ehv-organizer/desktop/internal/cbz"
+	"github.com/ulleo/ehv-organizer/desktop/internal/safepath"
 )
 
 type publication struct {
 	packStorage
-	dir         *os.Root
-	target      archivePath
-	tmp, backup string
-	prepared    os.FileInfo
-	published   bool
+	dir                 *os.Root
+	old, target         archivePath
+	tmp, backup         string
+	prepared, displaced os.FileInfo
+	published           bool
 }
 
 func (pub *publication) matches(name string, expected os.FileInfo) bool {
@@ -52,7 +53,8 @@ func (pub *publication) publish() error {
 			return errors.Join(err, removeVerified(dir, backup, pub.prepared))
 		}
 		pub.backup = backup
-		if !pub.matches(backup, pub.target.info) {
+		pub.displaced, _ = dir.Lstat(backup)
+		if !sameVersion(pub.displaced, pub.target.info) {
 			return errors.New("打包目标已变化")
 		}
 	}
@@ -69,7 +71,7 @@ func (pub *publication) publish() error {
 // Never unlink a newcomer. If it took the old name, point the retry to
 // the verified backup, including when SQLite committed but the file was lost.
 func (pub *publication) recover(db *sql.DB, p Paths, book cbz.Book, cause error, committed bool) error {
-	expected, recovery := book.PackedPath, book.PackedPath
+	expected, recovery := book.PackedPath, pub.old
 	if committed {
 		expected = pub.target.rel
 	}
@@ -80,52 +82,79 @@ func (pub *publication) recover(db *sql.DB, p Paths, book cbz.Book, cause error,
 		}
 	}
 	if pub.backup != "" {
-		backup := filepath.ToSlash(filepath.Join(filepath.Dir(pub.target.rel), pub.backup))
-		info, err := pub.dir.Lstat(pub.backup)
-		if err != nil {
-			return fmt.Errorf("%w；请核对备份 %s：%v", cause, backup, err)
+		backup := archivePath{
+			rel:  filepath.ToSlash(filepath.Join(filepath.Dir(pub.target.rel), pub.backup)),
+			dest: filepath.Join(filepath.Dir(pub.target.dest), pub.backup),
+			info: pub.displaced,
 		}
-		if err := pub.Link(pub.dir, pub.backup, name); err == nil {
-			if err := removeVerified(pub.dir, pub.backup, info); err != nil {
-				cause = fmt.Errorf("%w；请核对备份 %s：%v", cause, backup, err)
+		if !pub.matches(pub.backup, backup.info) {
+			return fmt.Errorf("%w；备份已变化，请核对 %s", cause, backup.rel)
+		}
+		err := pub.Link(pub.dir, pub.backup, name)
+		if err == nil && pub.matches(name, backup.info) {
+			if err := removeVerified(pub.dir, pub.backup, backup.info); err != nil {
+				cause = fmt.Errorf("%w；请核对备份 %s：%v", cause, backup.rel, err)
 			}
-			if sameVersion(info, pub.target.info) {
-				recovery = pub.target.rel
-			}
+			recovery = pub.target
 		} else {
-			cause = fmt.Errorf("%w；原位置无法恢复，请核对 %s：%v", cause, backup, err)
-			if !sameVersion(info, pub.target.info) {
-				return cause
-			}
+			cause = fmt.Errorf("%w；原位置无法恢复，请核对 %s", cause, backup.rel)
 			recovery = backup
 		}
+		// A newcomer moved aside in the rename must be returned, but it
+		// must never be registered as this book's recovery copy.
+		if !sameVersion(backup.info, pub.target.info) {
+			return cause
+		}
 	}
-	if !committed && expected == recovery {
+	if !committed && pub.backup == "" {
 		return cause
 	}
-	if err := recordRecovery(db, p, book.GID, expected, recovery); err != nil {
-		return fmt.Errorf("%w；登记恢复路径失败，请核对 %s：%v", cause, recovery, err)
+	if err := recordRecovery(db, p, book.GID, expected, &recovery, committed); err != nil {
+		return fmt.Errorf("%w；登记恢复路径失败，请核对 %s：%v", cause, recovery.dest, err)
 	}
-	return fmt.Errorf("%w；保留原包供重试：%s", cause, recovery)
+	if recovery.rel == "" {
+		return cause
+	}
+	return fmt.Errorf("%w；保留原包供重试：%s", cause, recovery.rel)
 }
 
-func recordRecovery(db *sql.DB, p Paths, gid, expected, recovery string) error {
+func recordRecovery(db *sql.DB, p Paths, gid, expected string, copy *archivePath, committed bool) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if recovery != "" {
+	if copy.info != nil {
 		lib, err := cbz.NewLibrary(tx, p.Kavita, p.Download, p.Export)
 		if err != nil {
 			return err
 		}
-		if _, err := lib.Resolve(gid, recovery); err != nil {
-			return err
+		if dest, err := lib.Resolve(gid, copy.rel); err != nil || dest != copy.dest {
+			// The logical path may now be an alias for another book. Locate
+			// the original physical directory within this library instead.
+			root, err := safepath.Physical(p.Kavita)
+			if err != nil {
+				return err
+			}
+			rel, err := filepath.Rel(root, copy.dest)
+			if err != nil {
+				return err
+			}
+			copy.rel = filepath.ToSlash(rel)
+			if dest, err := lib.Resolve(gid, copy.rel); err != nil || dest != copy.dest {
+				return errors.New("恢复路径不安全或已被占用")
+			}
+		}
+		info, err := os.Lstat(copy.dest)
+		if err != nil || !sameVersion(info, copy.info) {
+			return errors.New("恢复文件已变化")
 		}
 	}
+	if !committed && expected == copy.rel {
+		return nil
+	}
 	result, err := tx.Exec(`UPDATE manga SET packed_path=nullif(?,''),status=CASE WHEN status='packed' THEN 'organized' ELSE status END,
-   updated_at=strftime('%Y-%m-%d %H:%M:%f000','now') WHERE gid=? AND coalesce(packed_path,'')=?`, recovery, gid, expected)
+   updated_at=strftime('%Y-%m-%d %H:%M:%f000','now') WHERE gid=? AND coalesce(packed_path,'')=?`, copy.rel, gid, expected)
 	if err != nil {
 		return err
 	}

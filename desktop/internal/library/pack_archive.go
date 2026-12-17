@@ -4,12 +4,14 @@ import (
 	"archive/zip"
 	"cmp"
 	"errors"
-	"github.com/ulleo/ehv-organizer/desktop/internal/cbz"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"unicode"
+
+	"github.com/ulleo/ehv-organizer/desktop/internal/cbz"
 )
 
 // Compare alternating text and decimal runs as in the original packer.
@@ -39,10 +41,32 @@ func natural(a, b string) int {
 	}
 }
 
-func writeArchive(out io.Writer, book cbz.Book, result *PackResult) error {
+func imageName(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif", ".jxl", ".tif", ".tiff", ".heic", ".heif", ".apng":
+		return true
+	}
+	return false
+}
+
+func writeArchive(out io.Writer, book cbz.Book, prior archivePath, result *PackResult) error {
 	entries, err := os.ReadDir(book.SourcePath)
 	if err != nil {
 		return err
+	}
+	if prior.info != nil && !slices.ContainsFunc(entries, func(e os.DirEntry) bool {
+		return !strings.HasPrefix(e.Name(), ".") && e.Type().IsRegular() && imageName(e.Name())
+	}) {
+		f, previous, err := prior.openOwned(book.GID, prior.rel == book.PackedPath)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		for _, entry := range previous.File {
+			if !entry.FileInfo().IsDir() && imageName(entry.Name) {
+				return errors.New("源目录未找到图片，已保留旧 CBZ")
+			}
+		}
 	}
 	slices.SortStableFunc(entries, func(a, b os.DirEntry) int { return natural(a.Name(), b.Name()) })
 	source, err := os.OpenRoot(book.SourcePath)
