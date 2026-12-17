@@ -1,0 +1,27 @@
+import { Call } from '@wailsio/runtime'
+
+export interface TaskResult {
+  total: number
+  new: number
+  updated: number
+  removed: number
+  stale_packed: number
+  restored_packed: number
+  warnings: string[] | null
+}
+
+export interface TaskProgress {
+  task_id: string
+  phase: string
+  status: 'running' | 'completed' | 'failed'
+  current: number
+  total: number
+  message: string
+  result: TaskResult | null
+  seen: boolean
+}
+
+const service = 'github.com/ulleo/ehv-organizer/desktop/internal/library.Service.'
+export const startScan = (): Promise<string> => Call.ByName(service + 'StartScan')
+export const taskProgress = (id: string): Promise<TaskProgress> => Call.ByName(service + 'TaskProgress', id)
+export const taskSeen = (id: string): Promise<boolean> => Call.ByName(service + 'TaskSeen', id)

@@ -2,9 +2,14 @@
 import { onMounted, ref } from 'vue'
 import { openLibrary, type Page } from './library'
 import LibraryBrowser from './LibraryBrowser.vue'
+import TaskBar from './TaskBar.vue'
+import { provideTasks } from './tasks'
+import { startScan } from './taskApi'
 import Settings from './Settings.vue'
 import { resume } from './settings'
 
+const browser = ref<InstanceType<typeof LibraryBrowser>>()
+const { start, running } = provideTasks(() => browser.value?.refresh())
 const generation = ref(0)
 const settings = ref(false)
 const page = ref<Page>()
@@ -47,12 +52,14 @@ async function load(restore = false) {
         {{ page.name }}
       </span>
       <span v-if="page" class="ml-auto shrink-0 rounded-md bg-teal-50 px-2 py-1 text-xs font-medium text-teal-800">{{ page.writable ? '工作库 · 可写' : '只读模式' }}</span>
-      <button v-if="page" class="secondary shrink-0" :disabled="busy" @click="load()">只读打开…</button>
-      <button class="secondary shrink-0" :class="{ 'ml-auto': !page }" :disabled="busy" @click="settings = true">设置</button>
+      <button v-if="page?.writable" class="primary shrink-0" :disabled="busy || running" @click="start(startScan)">离线扫描</button>
+      <button v-if="page" class="secondary shrink-0" :disabled="busy || running" @click="load()">只读打开…</button>
+      <button class="secondary shrink-0" :class="{ 'ml-auto': !page }" :disabled="busy || running" @click="settings = true">设置</button>
     </header>
 
+    <TaskBar />
     <p v-if="error" role="alert" class="bg-rose-50 px-7 py-3 text-center text-sm text-rose-800">{{ error }}</p>
-    <LibraryBrowser v-if="page" :key="generation" :initial="page" />
+    <LibraryBrowser v-if="page" ref="browser" :key="generation" :initial="page" />
 
     <section v-else class="m-auto flex flex-col items-center pb-12 text-center">
       <svg aria-hidden="true" width="208" height="128" viewBox="0 0 208 128">
@@ -75,13 +82,13 @@ async function load(restore = false) {
         浏览时不会修改数据库、扫描下载目录或写入书库。
       </p>
       <div class="mt-7 flex gap-3">
-        <button class="secondary px-6 py-3" :disabled="busy" @click="load()">
+        <button class="secondary px-6 py-3" :disabled="busy || running" @click="load()">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
             <path d="M3 18V5a1 1 0 0 1 1-1h6l3 3h7a1 1 0 0 1 1 1v3M3 19l3-8h16l-3 8z" stroke-linejoin="round" />
           </svg>
           {{ busy ? '正在打开…' : '只读打开…' }}
         </button>
-        <button class="primary px-6 py-3" :disabled="busy" @click="settings = true">新建或导入工作库</button>
+        <button class="primary px-6 py-3" :disabled="busy || running" @click="settings = true">新建或导入工作库</button>
       </div>
     </section>
   </main>

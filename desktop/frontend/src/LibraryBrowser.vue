@@ -23,7 +23,9 @@ const counters = {
 let request = 0
 
 let query = { number: page.value.page, keyword: '', keepDetail: true }
-provideLibraryViews(!!props.initial.writable, () => search(query.number, query.keyword, query.keepDetail))
+const views = provideLibraryViews(!!props.initial.writable, () => search(query.number, query.keyword, query.keepDetail))
+
+defineExpose({ refresh: views.refresh })
 
 async function search(number = 1, keyword = title.value, keepDetail = false) {
   query = { number, keyword, keepDetail }
