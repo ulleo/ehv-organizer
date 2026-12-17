@@ -34,12 +34,9 @@ func (s *Service) SaveManga(gid string, edit MangaEdit) (*Detail, error) {
 		if err != nil {
 			return err
 		}
-		var before cbz.Book
-		if d.Status == "packed" {
-			before, err = cbz.Load(tx, gid)
-			if err != nil {
-				return err
-			}
+		before, err := d.packedBook(tx)
+		if err != nil {
+			return err
 		}
 		if err := edit.apply(tx, d); err != nil {
 			return err
@@ -113,6 +110,14 @@ func (e MangaEdit) apply(tx *sql.Tx, d *Detail) error {
 }
 
 func timestamp() string { return time.Now().UTC().Format("2006-01-02 15:04:05.000000") }
+
+// Capture output before changing fields or tags that can invalidate a CBZ.
+func (d *Detail) packedBook(tx *sql.Tx) (cbz.Book, error) {
+	if d.Status != "packed" {
+		return cbz.Book{}, nil
+	}
+	return cbz.Load(tx, d.GID)
+}
 
 // MarkChanged compares actual pack output in the caller's write transaction.
 func MarkChanged(tx *sql.Tx, before cbz.Book) error {
