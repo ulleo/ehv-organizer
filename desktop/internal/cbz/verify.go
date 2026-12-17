@@ -68,6 +68,13 @@ func (l *Library) Verify(b Book) error {
 	if !bytes.Equal(data.Bytes(), b.ComicInfo) {
 		return errors.New("ComicInfo 与当前数据库不一致")
 	}
+	for _, entry := range z.File {
+		if entry != metadata && entry.Mode().IsRegular() {
+			if err := CopyVerifiedEntry(io.Discard, entry); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
