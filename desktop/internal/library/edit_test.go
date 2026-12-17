@@ -155,3 +155,14 @@ func TestEditLegacyWebAddress(t *testing.T) {
 		t.Fatalf("更改网址影响 ComicInfo: %+v %v", d, err)
 	}
 }
+
+func TestManualAdditionWinsConcurrentAutomaticTag(t *testing.T) {
+	s, _ := editSample(t, `INSERT INTO tag_definitions VALUES(8,'tag','new','新增','user','2026-01-01','2026-01-01');
+ INSERT INTO tags VALUES(10,'ehv:1',8,'exhentai','2026-01-01');`)
+	original := []library.TagKey{{Namespace: "group", Name: "circle"}}
+	tags := append(original, library.TagKey{Namespace: "tag", Name: "new"})
+	d, err := s.SaveManga("ehv:1", library.MangaEdit{OriginalTags: original, Tags: tags})
+	if err != nil || len(d.Tags) != 2 || d.Tags[1].ID != 10 || d.Tags[1].Origin != "manual" || d.Status != "packed" {
+		t.Fatalf("同名自动标签没有保留手动来源和入库状态：%+v %v", d, err)
+	}
+}

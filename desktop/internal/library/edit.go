@@ -157,6 +157,11 @@ func replaceTags(tx *sql.Tx, d *Detail, keys, original []TagKey) error {
 	}
 	for _, tag := range d.Tags {
 		key := TagKey{tag.Namespace, tag.Name}
+		if wanted[key] && original != nil && !known[key] && tag.Origin != "manual" {
+			if _, err := tx.Exec("UPDATE tags SET origin='manual' WHERE id=?", tag.ID); err != nil {
+				return err
+			}
+		}
 		if wanted[key] || original != nil && !known[key] {
 			delete(wanted, key)
 			continue
