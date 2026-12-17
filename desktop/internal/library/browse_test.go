@@ -1,0 +1,187 @@
+package library_test
+
+import (
+	"bytes"
+	"os"
+	"testing"
+
+	"github.com/ulleo/ehv-organizer/desktop/internal/library"
+)
+
+func TestSearchBothTitlesAndKeepLibraryCounts(t *testing.T) {
+	path := database(t, schema+`;
+      INSERT INTO manga (gid, title, final_title, status, updated_at) VALUES
+        ('ehv:1', 'Test 100%_A\B', NULL, 'pending', '2026-12-01'),
+        ('ehv:2', '原题', 'test 100%_A\B', 'organized', '2026-12-02'),
+        ('ehv:3', 'Test 100XZA\B', NULL, 'packed', '2026-12-03'),
+        ('ehv:4', '100%ZA\B', NULL, 'error', '2026-12-04')`)
+	books := library.New(func() (string, error) { return path, nil })
+	page, err := books.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := library.Stats{Total: 4, Pending: 1, Organized: 1, Packed: 1, Error: 1}
+	if page.Stats != counts {
+		t.Fatalf("全库统计 = %+v", page.Stats)
+	}
+	for _, tc := range []struct {
+		title, status string
+		want          []string
+	}{
+		{`TEST 100%_A\B`, "", []string{"ehv:2", "ehv:1"}},
+		{"%", "", []string{"ehv:4", "ehv:2", "ehv:1"}},
+		{"_", "pending", []string{"ehv:1"}},
+		{"原题", "organized", []string{"ehv:2"}},
+		{"_", "packed", nil},
+	} {
+		page, err := books.Search(3, tc.title, tc.status)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if page.Page != 1 || page.Total != len(tc.want) || page.Stats != counts || page.Items == nil || len(page.Items) != len(tc.want) {
+			t.Fatalf("筛选 %+v = %+v", tc, page)
+		}
+		for i, m := range page.Items {
+			if m.GID != tc.want[i] {
+				t.Errorf("筛选 %+v 的第 %d 本 = %s", tc, i+1, m.GID)
+			}
+		}
+	}
+}
+
+const detailsSchema = schema + `;
+    ALTER TABLE manga ADD COLUMN notes TEXT;
+    ALTER TABLE manga ADD COLUMN title_japanese TEXT;
+    ALTER TABLE manga ADD COLUMN target_folder TEXT;
+    ALTER TABLE manga ADD COLUMN sub_title TEXT;
+    ALTER TABLE manga ADD COLUMN is_special BOOL NOT NULL DEFAULT 0;
+    CREATE TABLE series (id INTEGER PRIMARY KEY,name TEXT,target_folder TEXT);
+    CREATE TABLE manga_series (manga_gid TEXT,series_id INTEGER,chapter TEXT,sort_order INTEGER);
+    CREATE TABLE tags (id INTEGER PRIMARY KEY,manga_gid TEXT,tag_def_id INTEGER,origin TEXT);
+    CREATE TABLE tag_definitions (id INTEGER PRIMARY KEY,namespace TEXT,name TEXT,display_name TEXT);
+`
+
+func openBrowsingSample(t *testing.T, script string) *library.Service {
+	t.Helper()
+	path := database(t, detailsSchema+script)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		after, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(before, after) {
+			t.Error("浏览改变了整理库")
+		}
+	})
+	books := library.New(func() (string, error) { return path, nil })
+	if _, err := books.Open(); err != nil {
+		t.Fatal(err)
+	}
+	return books
+}
+
+func TestDetailWithMissingSourcePreservesPackAndTagOrigins(t *testing.T) {
+	books := openBrowsingSample(t, `
+      INSERT INTO manga (gid,title,title_japanese,final_title,sub_title,target_folder,notes,status,packed_path,updated_at) VALUES
+        ('ehv:1','Original','原題','整理','春','作者','待重打','organized','旧件.cbz','2026-12-01');
+      INSERT INTO series VALUES (42,'四季','作者');
+      INSERT INTO manga_series VALUES ('ehv:1',42,'2-3',8);
+      INSERT INTO tags VALUES (1,'ehv:1',8,'manual'),(2,'ehv:1',9,NULL);
+      INSERT INTO tag_definitions VALUES (8,'artist','alpha','甲'),(9,'group','club',NULL);`)
+	d, err := books.Detail("ehv:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.SourceExists || d.HasToken || d.Title != "Original" || d.TitleJapanese != "原題" || d.FinalTitle != "整理" || d.SubTitle != "春" || d.TargetFolder != "作者" || d.Notes != "待重打" || d.Status != "organized" || d.PackedPath != "旧件.cbz" {
+		t.Fatalf("漫画详情 = %+v", d)
+	}
+	if len(d.Series) != 1 || d.Series[0].Name != "四季" || d.Series[0].ID != 42 || d.Series[0].Chapter != "2-3" {
+		t.Fatalf("系列 = %+v", d.Series)
+	}
+	if len(d.Tags) != 2 || d.Tags[0].Namespace != "artist" || d.Tags[0].Name != "alpha" || d.Tags[0].DisplayName != "甲" || d.Tags[0].Origin != "manual" || d.Tags[1].Origin != "" {
+		t.Fatalf("标签 = %+v", d.Tags)
+	}
+	if _, err := books.Detail("ehv:0"); err == nil {
+		t.Fatal("不存在的漫画应报错")
+	}
+}
+
+func TestTreeShowsUnsortedFoldersAndAmbiguousAuthors(t *testing.T) {
+	books := openBrowsingSample(t, `
+      INSERT INTO manga (gid,title,final_title,target_folder,status,updated_at) VALUES
+        ('ehv:1','原题','未整理','A','pending','2026-12-01'),
+        ('ehv:2','未分组',NULL,'_unknown','organized','2026-12-02'),
+        ('ehv:3','合集',NULL,NULL,'packed','2026-12-03'),
+        ('ehv:4','作者手册',NULL,NULL,'packed','2026-12-04'),
+        ('ehv:5','明确目录',NULL,'A','organized','2026-12-05'),
+        ('ehv:6','错误',NULL,NULL,'error','2026-12-06'),
+        ('ehv:7','扮演者',NULL,NULL,'packed','2026-12-07');
+      INSERT INTO tag_definitions (id,namespace,name) VALUES
+        (1,'artist','A'), (2,'artist','B'), (3,'group','Club'), (4,'cosplayer','D');
+      INSERT INTO tags (manga_gid,tag_def_id) VALUES
+        ('ehv:2',1),('ehv:3',1),('ehv:3',2),('ehv:4',1),
+        ('ehv:5',1),('ehv:5',3),('ehv:6',1),('ehv:6',2),('ehv:6',3),('ehv:7',4);`)
+	tree, err := books.Tree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := []struct{ name, status, first string }{
+		{"待整理", "pending", "未整理"}, {"_unknown", "organized", "未分组"}, {"多作者", "packed", "合集"},
+		{"A", "organized", "作者手册"}, {"Club", "error", "错误"}, {"D", "packed", "扮演者"},
+	}
+	if len(tree) != len(expected) {
+		t.Fatalf("目录数量 = %d", len(tree))
+	}
+	for i, want := range expected {
+		dir := tree[i]
+		if dir.Name != want.name || dir.Status != want.status || len(dir.Children) == 0 || dir.Children[0].Name != want.first {
+			t.Fatalf("目录 %d = %+v", i, dir)
+		}
+	}
+	if list := tree[3].Children; len(list) != 2 || list[0].Ambiguous || !list[1].Ambiguous || list[1].GID != "ehv:5" {
+		t.Fatalf("多作者提示 = %+v", list)
+	}
+}
+
+func TestTreeOrdersChaptersAndSpecialsWithinEachFolder(t *testing.T) {
+	books := openBrowsingSample(t, `
+      INSERT INTO manga (gid,title,sub_title,target_folder,status,is_special,updated_at) VALUES
+        ('ehv:1','番外',NULL,'A','packed',1,'2026-12-01'),
+        ('ehv:2','中篇','夏秋','A','packed',0,'2026-12-02'),
+        ('ehv:3','另一目录',NULL,'B','error',0,'2026-12-03'),
+        ('ehv:4','春',NULL,'A','organized',0,'2026-12-04'),
+        ('ehv:5','特典','附录','A','packed',1,'2026-12-05'),
+        ('ehv:6','冬',NULL,'A','packed',0,'2026-12-06'),
+        ('ehv:7','序',NULL,'A','packed',0,'2026-12-07');
+      INSERT INTO series VALUES (42,'四季','旧目录'), (43,'空系列','A'), (44,'无成员','C');
+      INSERT INTO manga_series VALUES ('ehv:1',42,NULL,1),('ehv:2',42,'2-3',2),('ehv:3',42,'4',3),
+          ('ehv:4',42,'1.0',4),('ehv:5',42,'02',5),('ehv:6',42,'10',6),('ehv:7',42,NULL,7);`)
+	tree, err := books.Tree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tree) != 4 || tree[0].Name != "待整理" || tree[0].Status != "" || tree[1].Status != "organized" || tree[2].Status != "error" || tree[3].Name != "C" {
+		t.Fatalf("目录状态 = %+v", tree)
+	}
+	series := tree[1].Children
+	if len(series) != 2 || series[0].SeriesID != 42 || series[0].Status != "organized" || series[1].Name != "空系列" || series[1].Status != "" || len(series[1].Children) > 0 {
+		t.Fatalf("系列 = %+v", series)
+	}
+	want := []string{"序", "Ch.1", "Ch.2-3 夏秋", "Ch.10", "SP02 附录", "番外"}
+	members := series[0].Children
+	if len(members) != len(want) {
+		t.Fatalf("成员数 = %d", len(members))
+	}
+	for i, m := range members {
+		if m.Name != want[i] || m.IsSpecial != (i >= 4) {
+			t.Errorf("第 %d 本 = %+v", i+1, m)
+		}
+	}
+	if b := tree[2].Children[0]; b.SeriesID != 42 || len(b.Children) != 1 || b.Children[0].Name != "Ch.4" {
+		t.Fatalf("跨目录系列 = %+v", b)
+	}
+	if c := tree[3].Children[0]; c.SeriesID != 44 || c.Name != "无成员" || len(c.Children) > 0 {
+		t.Fatalf("单独保存的空系列 = %+v", c)
+	}
+}
