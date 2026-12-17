@@ -208,3 +208,14 @@ func TestReadLibraryBeforeSpecialsWithoutUpgrading(t *testing.T) {
 		t.Fatalf("旧库章节显示 = %+v", member)
 	}
 }
+
+func TestSpecialLabelKeepsEditableChapter(t *testing.T) {
+	books := openBrowsingSample(t, `
+      INSERT INTO manga (gid,title,target_folder,status,is_special,updated_at) VALUES ('ehv:1','附录','A','packed',1,'2026-12-01');
+      INSERT INTO series VALUES (42,'四季','A');
+      INSERT INTO manga_series VALUES ('ehv:1',42,'1',1);`)
+	d, err := books.Detail("ehv:1")
+	if err != nil || len(d.Series) != 1 || d.Series[0].Chapter != "1" || d.Series[0].Label != "SP01" {
+		t.Fatalf("特典编号未区分编辑值和展示值：%+v %v", d, err)
+	}
+}

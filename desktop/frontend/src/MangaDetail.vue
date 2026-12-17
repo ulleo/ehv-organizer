@@ -80,7 +80,7 @@ onMounted(load)
           <template v-for="series in item.series" :key="series.id">
             <SeriesMembership v-if="writable" :gid="gid" :series="series" :special="form.is_special" />
             <div v-else>
-              {{ series.name }} <span v-if="series.chapter" class="text-slate-600">{{ item.is_special ? 'SP' : 'Ch.' }}{{ series.chapter }}</span>
+              {{ series.name }} <span v-if="series.label ?? series.chapter" class="text-slate-600">{{ item.is_special ? '' : 'Ch.' }}{{ series.label ?? series.chapter }}</span>
             </div>
           </template>
           <label v-if="writable && item.series.length" class="mt-2 flex items-center gap-2">

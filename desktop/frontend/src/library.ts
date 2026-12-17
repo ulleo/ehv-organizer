@@ -49,7 +49,7 @@ export interface Detail extends Manga {
   packed_path: string
   is_special: boolean
   tags: Tag[]
-  series: { id: number; name: string; chapter: string }[]
+  series: { id: number; name: string; chapter: string; label?: string }[]
 }
 
 export function getDetail(gid: string): Promise<Detail> {

@@ -104,3 +104,11 @@ test('从目录树打开同一详情，切到空系列时旧作品的迟到结�
   expect(wrapper.find('[aria-label="漫画详情"]').exists()).toBe(false)
   expect(wrapper.text()).toContain('暂无成员')
 })
+
+test('只读详情使用和目录树一致的特典编号', async () => {
+  const special = { ...detail, is_special: true, series: [{ id: 42, name: '四季', chapter: '1', label: 'SP01' }] }
+  vi.mocked(library.getDetail).mockResolvedValueOnce(special)
+  const wrapper = mount(LibraryBrowser, { props: { initial: page } })
+  await click(wrapper, '四季')
+  expect(wrapper.get('[aria-label="漫画详情"]').text()).toContain('SP01')
+})

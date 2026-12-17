@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"errors"
 	"os"
+
+	"github.com/ulleo/ehv-organizer/desktop/internal/cbz"
 )
 
 type Detail struct {
@@ -29,6 +31,7 @@ type Tag struct {
 }
 
 type Membership struct {
+	Label   string `json:"label"`
 	ID      int    `json:"id"`
 	Name    string `json:"name"`
 	Chapter string `json:"chapter"`
@@ -103,6 +106,7 @@ func readDetail(db sqliteReader, gid string) (*Detail, error) {
 		if err := series.Scan(&member.ID, &member.Name, &member.Chapter); err != nil {
 			return nil, unsupported
 		}
+		member.Label = cbz.ChapterLabel(member.Chapter, d.IsSpecial)
 		d.Series = append(d.Series, member)
 	}
 	if series.Err() != nil {
