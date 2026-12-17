@@ -5,7 +5,7 @@ import LibraryBrowser from './LibraryBrowser.vue'
 import TaskBar from './TaskBar.vue'
 import FetchTagsButton from './FetchTagsButton.vue'
 import { provideTasks } from './tasks'
-import { startScan } from './taskApi'
+import { startPackAll, startScan } from './taskApi'
 import Settings from './Settings.vue'
 import { resume } from './settings'
 
@@ -13,6 +13,7 @@ const browser = ref<InstanceType<typeof LibraryBrowser>>()
 const { start, running } = provideTasks(() => browser.value?.refresh())
 const generation = ref(0)
 const settings = ref(false)
+const confirmPack = ref(false)
 const page = ref<Page>()
 const busy = ref(false)
 const error = ref('')
@@ -42,19 +43,20 @@ async function load(restore = false) {
 </script>
 
 <template>
-  <main :inert="settings" class="flex h-screen flex-col" :aria-busy="busy">
-    <header class="flex items-center gap-3 border-b border-slate-200 bg-white px-7 py-4">
+  <main :inert="settings || confirmPack" class="flex h-screen flex-col" :aria-busy="busy">
+    <header class="flex items-center gap-2 min-[960px]:gap-3 border-b border-slate-200 bg-white px-7 py-4">
       <svg class="size-8 shrink-0 rounded-lg bg-teal-700 p-1.5 text-white" viewBox="0 0 24 24"
            fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
         <path d="M4 4v16M9 4v16M14 5l6 14M3 15h7" />
       </svg>
-      <span class="shrink-0 text-lg font-semibold tracking-tight">EHV Organizer</span>
+      <span :class="{ 'max-[960px]:hidden': page?.writable }" class="shrink-0 text-lg font-semibold tracking-tight">EHV Organizer</span>
       <span v-if="page" class="ml-2 truncate border-l border-slate-200 pl-5 text-sm text-slate-500" :title="page.name">
         {{ page.name }}
       </span>
       <span v-if="page" class="ml-auto shrink-0 rounded-md bg-teal-50 px-2 py-1 text-xs font-medium text-teal-800">{{ page.writable ? '工作库 · 可写' : '只读模式' }}</span>
       <button v-if="page?.writable" class="primary shrink-0" :disabled="busy || running" @click="start(startScan)">离线扫描</button>
       <FetchTagsButton v-if="page?.writable" :disabled="busy" />
+      <button v-if="page?.writable" class="secondary shrink-0" :disabled="busy || running" @click="confirmPack = true">全库打包</button>
       <button v-if="page" class="secondary shrink-0" :disabled="busy || running" @click="load()">只读打开…</button>
       <button class="secondary shrink-0" :class="{ 'ml-auto': !page }" :disabled="busy || running" @click="settings = true">设置</button>
     </header>
@@ -94,5 +96,18 @@ async function load(restore = false) {
       </div>
     </section>
   </main>
+  <section v-if="confirmPack" role="dialog" aria-modal="true" aria-labelledby="pack-heading"
+           class="fixed inset-0 z-40 grid place-items-center bg-slate-950/30 p-5" @keydown.esc="confirmPack = false">
+    <div class="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+      <h2 id="pack-heading" class="text-xl font-semibold">全库打包</h2>
+      <p class="my-4 text-sm leading-6 text-slate-600">
+        按已保存的整理信息打包全部已分组漫画。已入库且路径和元数据核验通过的作品会自动跳过。
+      </p>
+      <div class="flex justify-end gap-3">
+        <button class="secondary" @click="confirmPack = false">取消</button>
+        <button class="primary" :disabled="running" @click="confirmPack = false; start(startPackAll)">开始打包</button>
+      </div>
+    </div>
+  </section>
   <Settings v-if="settings" :writable="!!page?.writable" @opened="opened" @cancel="settings = false" />
 </template>

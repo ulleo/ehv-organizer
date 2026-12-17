@@ -4,6 +4,7 @@ import App from './App.vue'
 
 const api = vi.hoisted(() => ({
   resume: vi.fn(), getDetail: vi.fn(), searchManga: vi.fn(),
+  loadTree: vi.fn(), startBatchPack: vi.fn(), startPackAll: vi.fn(),
   startScan: vi.fn(), taskProgress: vi.fn(), taskSeen: vi.fn(),
 }))
 vi.mock('./settings', () => api)
@@ -95,5 +96,102 @@ it('拒绝启动与任务过期后都能再次扫描，迟到的旧结果不覆�
   await flushPromises()
   expect(app.text()).toContain('导出库损坏')
   expect(app.text()).not.toContain('一条扫描提示')
+  app.unmount()
+})
+
+it('全库打包先确认，完成后分开报告失败和警告，保留未保存的草稿', async () => {
+  const packed = { ...manga, status: 'packed', packed_path: '作者/已入库.cbz' }
+  const result = {
+    total: 4, success: 2, skipped: 1, failed: 1,
+    warnings: ['ehv:1：旧件清理失败：旧件.cbz'], errors: ['ehv:2：名称冲突或路径不安全'],
+  }
+  api.resume.mockResolvedValue(page)
+  api.taskProgress.mockResolvedValueOnce({ task_id: '' }).mockResolvedValue({
+    task_id: 'P', phase: 'packing', status: 'completed', result,
+  })
+  api.startPackAll.mockResolvedValue('P')
+  api.taskSeen.mockResolvedValue(true)
+  api.searchManga.mockResolvedValue({ ...page, stats: { ...page.stats, packed: 2 } })
+  api.getDetail.mockResolvedValueOnce(manga).mockResolvedValue(packed)
+
+  const app = mount(App)
+  await flushPromises()
+  await click(app, '按目录建档')
+  await app.get('textarea[aria-label="备注"]').setValue('未提交')
+  await click(app, '全库打包')
+  expect(app.get('[role=dialog]').text()).toContain('全部已分组')
+  await click(app, '取消')
+  expect(app.find('[aria-label="后台任务"]').exists()).toBe(false)
+  await click(app, '全库打包')
+  await click(app, '开始打包')
+  const bar = app.get('[aria-label="后台任务"]')
+  expect(bar.text()).toContain('打包 4 本 · 成功 2 · 未变化跳过 1 · 失败 1')
+  const [errors, warnings] = bar.findAll('details')
+  expect(errors.text()).toContain('ehv:2：名称冲突')
+  expect(warnings.text()).toContain('ehv:1：旧件清理失败')
+  expect(app.get('[aria-label="漫画详情"]').text()).toContain('作者/已入库.cbz')
+  expect(app.get('[aria-label="仪表盘"]').text()).toMatch(/已入库\s*2/)
+  expect(app.get<HTMLTextAreaElement>('textarea[aria-label="备注"]').element.value).toBe('未提交')
+  app.unmount()
+})
+
+it('目录打包覆盖全部作品，重复系列成员只计一次，重开窗口后继续跟踪并只提示一次', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const second = { gid: 'ehv:2', name: '第二册' }
+  api.loadTree.mockResolvedValue([{ name: '目录甲', children: [
+    { gid: 'ehv:1', name: '第一册' },
+    { series_id: 1, name: '系列甲', children: [second] },
+    { series_id: 2, name: '系列乙', children: [second] },
+  ] }])
+  api.resume.mockResolvedValue(page)
+  api.searchManga.mockResolvedValue(page)
+  api.startBatchPack.mockImplementation(async (gids: string[]) => {
+    if (gids.join(',') !== 'ehv:1,ehv:2') throw new Error('目录范围有误')
+    return 'P'
+  })
+  const running = { task_id: 'P', phase: 'packing', status: 'running', current: 1, total: 2, message: '正在打包 · ehv:1' }
+  const done = { ...running, status: 'completed', current: 2, result: { total: 2, success: 1, skipped: 1, failed: 0 } }
+  api.taskProgress.mockResolvedValueOnce({ task_id: '' }).mockResolvedValueOnce(running).mockResolvedValueOnce(running)
+    .mockResolvedValueOnce(completed).mockResolvedValue(done)
+  api.taskSeen.mockResolvedValueOnce(true).mockResolvedValue(false)
+  const app = mount(App)
+  await flushPromises()
+  await click(app, '目录树')
+  await click(app, '目录甲')
+  await app.get('input[aria-label="选择第一册"]').setValue(true)
+  await click(app, '打包整个目录')
+  expect(app.text()).toContain('正在打包 · ehv:1')
+  for (const label of ['打包整个目录', '全库打包']) {
+    expect(app.findAll('button').find(b => b.text() === label)?.attributes('disabled')).toBeDefined()
+  }
+  app.unmount()
+  const continued = mount(App)
+  await flushPromises()
+  expect(continued.text()).toContain('1 / 2')
+  await vi.advanceTimersByTimeAsync(1500)
+  expect(continued.text()).not.toContain('一条扫描提示')
+  expect(continued.text()).toContain('打包 2 本 · 成功 1 · 未变化跳过 1 · 失败 0')
+  continued.unmount()
+  const reopened = mount(App)
+  await flushPromises()
+  expect(reopened.text()).not.toContain('打包 2 本')
+  reopened.unmount()
+})
+
+it('待整理和未分组目录不提供目录打包入口', async () => {
+  api.resume.mockResolvedValue(page)
+  api.taskProgress.mockResolvedValue({ task_id: '' })
+  const children = [{ gid: 'ehv:1', name: '样本' }]
+  api.loadTree.mockResolvedValue([
+    { name: '待整理', status: 'pending', children },
+    { name: '_unknown', status: 'organized', children },
+  ])
+  const app = mount(App)
+  await flushPromises()
+  await click(app, '目录树')
+  for (const root of app.get('[aria-label="漫画目录树"]').findAll('button')) {
+    await root.trigger('click')
+    expect(app.text()).not.toContain('打包整个目录')
+  }
   app.unmount()
 })

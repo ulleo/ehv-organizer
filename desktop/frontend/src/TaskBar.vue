@@ -16,8 +16,11 @@ const { progress, error, running } = useTasks()!
         <span class="ml-auto shrink-0 text-xs text-slate-500">退出前会等待任务完成</span>
       </div>
       <p v-else-if="progress?.status === 'failed'" role="alert" class="text-rose-800">{{ progress.message }}</p>
-      <div v-else-if="progress?.result" role="status">
-        <p v-if="progress.phase === 'fetching_tags'" class="text-teal-800">
+      <div v-else-if="progress?.result" role="status" class="max-h-44 overflow-auto">
+        <p v-if="progress.phase === 'packing'" :class="progress.result.failed ? 'text-rose-800' : 'text-teal-800'">
+          打包 {{ progress.result.total }} 本 · 成功 {{ progress.result.success }} · 未变化跳过 {{ progress.result.skipped }} · 失败 {{ progress.result.failed }}
+        </p>
+        <p v-else-if="progress.phase === 'fetching_tags'" class="text-teal-800">
           拉取标签 {{ progress.result.total }} 本 · 成功 {{ progress.result.fetched }} · 跳过 {{ progress.result.skipped }}
         </p>
         <p v-else-if="progress.phase === 'organizing'" class="text-teal-800">
@@ -27,8 +30,14 @@ const { progress, error, running } = useTasks()!
           扫描 {{ progress.result.total }} 本 · 新增 {{ progress.result.new }} · 更新 {{ progress.result.updated }}
           · 清理 {{ progress.result.removed }} · 待重打 {{ progress.result.stale_packed }} · 恢复已入库 {{ progress.result.restored_packed }}
         </p>
+        <details v-if="progress.result.errors?.length" class="mt-1 text-rose-800">
+          <summary class="cursor-pointer">查看 {{ progress.result.errors.length }} 条失败原因</summary>
+          <ul class="max-h-24 overflow-auto text-xs leading-5 wrap-anywhere">
+            <li v-for="(message, i) in progress.result.errors" :key="i">{{ message }}</li>
+          </ul>
+        </details>
         <details v-if="progress.result.warnings?.length" class="mt-1 text-amber-900">
-          <summary class="cursor-pointer">查看 {{ progress.result.warnings.length }} 条提示</summary>
+          <summary class="cursor-pointer">查看 {{ progress.result.warnings.length }} 条{{ progress.phase === 'packing' ? '警告' : '提示' }}</summary>
           <ul class="max-h-24 overflow-auto text-xs leading-5 wrap-anywhere">
             <li v-for="(warning, i) in progress.result.warnings" :key="i">{{ warning }}</li>
           </ul>
