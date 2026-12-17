@@ -50,30 +50,6 @@ func imageName(name string) bool {
 }
 
 func writeArchive(out io.Writer, book cbz.Book, prior archivePath, result *PackResult) error {
-	entries, err := os.ReadDir(book.SourcePath)
-	if err != nil {
-		return err
-	}
-	if prior.info != nil && !slices.ContainsFunc(entries, func(e os.DirEntry) bool {
-		return !strings.HasPrefix(e.Name(), ".") && e.Type().IsRegular() && imageName(e.Name())
-	}) {
-		f, previous, err := prior.openOwned(book.GID, prior.rel == book.PackedPath)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		for _, entry := range previous.File {
-			if !entry.FileInfo().IsDir() && imageName(entry.Name) {
-				return errors.New("源目录未找到图片，已保留旧 CBZ")
-			}
-		}
-	}
-	slices.SortStableFunc(entries, func(a, b os.DirEntry) int { return natural(a.Name(), b.Name()) })
-	source, err := os.OpenRoot(book.SourcePath)
-	if err != nil {
-		return err
-	}
-	defer source.Close()
 	z := zip.NewWriter(out)
 	xml, err := z.Create("ComicInfo.xml")
 	if err != nil {
@@ -82,6 +58,22 @@ func writeArchive(out io.Writer, book cbz.Book, prior archivePath, result *PackR
 	if _, err := xml.Write(book.ComicInfo); err != nil {
 		return err
 	}
+	if err := writePayload(z, book, prior, result); err != nil {
+		return err
+	}
+	if result.Pages == 0 {
+		return errors.New("源目录没有可打包的文件，且没有可重建的 CBZ 内容")
+	}
+	return z.Close()
+}
+
+func writePayload(z *zip.Writer, book cbz.Book, prior archivePath, result *PackResult) error {
+	entries, err := os.ReadDir(book.SourcePath)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	slices.SortStableFunc(entries, func(a, b os.DirEntry) int { return natural(a.Name(), b.Name()) })
+	var files []string
 	for _, entry := range entries {
 		name := entry.Name()
 		switch {
@@ -92,24 +84,70 @@ func writeArchive(out io.Writer, book cbz.Book, prior archivePath, result *PackR
 		case strings.EqualFold(name, "ComicInfo.xml"):
 			result.Skipped = append(result.Skipped, "保留元数据文件跳过："+name)
 		case entry.Type().IsRegular():
-			page, err := z.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
-			if err != nil {
-				return err
+			files = append(files, name)
+		}
+	}
+
+	// Sidecars alone must never displace the only copy of the pages.
+	if prior.info != nil && !slices.ContainsFunc(files, imageName) {
+		f, previous, err := prior.openOwned(book.GID, prior.rel == book.PackedPath)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		if len(files) == 0 {
+			return rebuildArchive(z, previous, result)
+		}
+		for _, entry := range previous.File {
+			if !entry.FileInfo().IsDir() && imageName(entry.Name) {
+				result.Skipped = append(result.Skipped, "源目录未找到图片，已沿用旧 CBZ 内容")
+				return rebuildArchive(z, previous, result)
 			}
-			f, err := source.Open(name)
-			if err != nil {
-				return err
-			}
-			_, err = io.Copy(page, f)
-			f.Close()
-			if err != nil {
-				return err
-			}
+		}
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	source, err := os.OpenRoot(book.SourcePath)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	for _, name := range files {
+		page, err := z.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
+		if err != nil {
+			return err
+		}
+		f, err := source.Open(name)
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(page, f)
+		f.Close()
+		if err != nil {
+			return err
+		}
+		result.Pages++
+	}
+	return nil
+}
+
+func rebuildArchive(z *zip.Writer, previous *zip.Reader, result *PackResult) error {
+	result.Rebuild = true
+	for _, entry := range previous.File {
+		if strings.EqualFold(entry.Name, "ComicInfo.xml") {
+			continue
+		}
+		page, err := z.CreateHeader(&zip.FileHeader{Name: entry.Name, Method: zip.Store})
+		if err != nil {
+			return err
+		}
+		if err := cbz.CopyVerifiedEntry(page, entry); err != nil {
+			return err
+		}
+		if !entry.FileInfo().IsDir() {
 			result.Pages++
 		}
 	}
-	if result.Pages == 0 {
-		return errors.New("源目录没有可打包的文件")
-	}
-	return z.Close()
+	return nil
 }

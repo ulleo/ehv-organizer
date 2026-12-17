@@ -2,6 +2,7 @@ package library
 
 import (
 	"archive/zip"
+	"bytes"
 	"encoding/xml"
 	"errors"
 	"io"
@@ -58,12 +59,11 @@ func checkOwnership(z *zip.Reader, gid string, known bool) error {
 		if entry.UncompressedSize64 > limit {
 			return errors.New("ComicInfo 文件过大")
 		}
-		r, err := entry.Open()
-		if err != nil {
+		var metadata bytes.Buffer
+		if err := cbz.CopyVerifiedEntry(&metadata, entry); err != nil {
 			return err
 		}
-		ids, err := metadataIDs(r)
-		r.Close()
+		ids, err := metadataIDs(&metadata)
 		if err != nil {
 			return err
 		}
@@ -83,7 +83,7 @@ func checkOwnership(z *zip.Reader, gid string, known bool) error {
 	return nil
 }
 
-// Consume to EOF to validate the entry CRC and reject multiple XML roots.
+// Consume to EOF to reject multiple XML roots.
 func metadataIDs(r io.Reader) ([]string, error) {
 	decoder := xml.NewDecoder(r)
 	var doc struct {

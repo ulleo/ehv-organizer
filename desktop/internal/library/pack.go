@@ -15,6 +15,7 @@ import (
 type PackResult struct {
 	Path    string   `json:"path"`
 	Pages   int      `json:"pages"`
+	Rebuild bool     `json:"rebuild"`
 	Skipped []string `json:"skipped"`
 }
 
