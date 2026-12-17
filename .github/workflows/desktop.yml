@@ -1,0 +1,75 @@
+name: Desktop
+
+'on': [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: desktop/go.sum
+      - run: npm ci
+      - run: npm run build:desktop
+      - run: go test ./...
+        working-directory: desktop
+      - name: 构建桌面应用
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          if ($IsWindows) {
+            go build -tags production -ldflags='-H windowsgui' -o "$env:RUNNER_TEMP/ehv-organizer.exe" .
+          } else {
+            go build -tags production -o "$env:RUNNER_TEMP/ehv-organizer" .
+          }
+      - name: 检查 macOS 应用进程
+        if: runner.os == 'macOS'
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          smoke=$(mktemp -d "$RUNNER_TEMP/ehv-smoke.XXXXXX")
+          cd "$smoke"
+          HOME="$smoke" "$RUNNER_TEMP/ehv-organizer" &
+          app=$!
+          trap 'kill "$app" 2>/dev/null || true' EXIT
+          sleep 10
+          kill -0 "$app"
+          echo "桌面进程 $app 已持续运行 10 秒"
+      - name: 检查 Windows 应用窗口
+        if: runner.os == 'Windows'
+        timeout-minutes: 1
+        shell: pwsh
+        run: |
+          $smoke = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/ehv-smoke").FullName
+          $env:USERPROFILE = $smoke
+          $env:APPDATA = $smoke
+          $env:LOCALAPPDATA = $smoke
+          $app = Start-Process -FilePath "$env:RUNNER_TEMP/ehv-organizer.exe" -WorkingDirectory $smoke -PassThru
+          try {
+            if ($app.WaitForExit(10000)) {
+              throw "桌面应用提前退出，退出码 $($app.ExitCode)"
+            }
+            $app.Refresh()
+            if ($app.MainWindowTitle -ne 'EHV Organizer') {
+              throw "未找到 EHV Organizer 主窗口，实际窗口标题为 $($app.MainWindowTitle)"
+            }
+            Write-Host "已检测到主窗口 $($app.MainWindowTitle)"
+          } finally {
+            if (-not $app.HasExited) { $app.Kill($true) }
+          }
