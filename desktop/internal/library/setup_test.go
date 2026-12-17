@@ -470,3 +470,31 @@ func TestReadOnlySwitchKeepsSavedDownloadRootProtected(t *testing.T) {
 		t.Fatal("允许写入已配置的下载根")
 	}
 }
+
+func TestRecoverFromPendingJournalWithoutTouchingPreviousLibrary(t *testing.T) {
+	root := t.TempDir()
+	s := desktop(t, root)
+	work, src := filepath.Join(root, "work.db"), filepath.Join(root, "downloads")
+	if _, err := s.Configure(library.Setup{Mode: "create", Paths: library.Paths{Database: work, Download: src}}); err != nil {
+		t.Fatal(err)
+	}
+	before := readBytes(t, work)
+	if err := os.WriteFile(work+"-journal", []byte("pending"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	next := desktop(t, root)
+	if _, err := next.Resume(); err == nil {
+		t.Fatal("允许打开日志未合并的工作库")
+	}
+	fresh := library.Setup{Mode: "create", Paths: library.Paths{Database: filepath.Join(t.TempDir(), "new.db"), Kavita: src}}
+	if _, err := next.Configure(fresh); err == nil {
+		t.Fatal("另选工作库时未保护原下载源")
+	}
+	fresh.Paths.Kavita = ""
+	if _, err := next.Configure(fresh); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, readBytes(t, work)) || string(readBytes(t, work+"-journal")) != "pending" {
+		t.Fatal("改写了旧库或日志")
+	}
+}
