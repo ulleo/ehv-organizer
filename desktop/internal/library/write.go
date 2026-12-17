@@ -28,6 +28,13 @@ func Write(s *Service, fn func(*sql.Tx, Paths) error) error {
 func WithWritable(s *Service, fn func(*sql.DB, Paths) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.withWritable(fn)
+}
+
+func (s *Service) withWritable(fn func(*sql.DB, Paths) error) error {
+	if s.stopping {
+		return errors.New("应用正在退出。")
+	}
 	p := s.current
 	if p.Database == "" || s.identity == nil {
 		return errors.New("当前为只读模式，请先打开工作库。")
