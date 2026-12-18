@@ -41,12 +41,14 @@ func (s *Service) startTask(phase string, work func(*sql.DB, Paths, tasks.Report
 	}
 	id, err := s.tasks.Start(phase, func(report tasks.Report) (tasks.Result, error) {
 		defer s.writer.Unlock()
-		db, p, err := s.openLiveWriter()
-		if err != nil {
-			return tasks.Result{}, err
-		}
-		defer s.closeLiveWriter(db)
-		return work(db, p, report)
+		return s.observeTask(phase, report, func(report tasks.Report) (tasks.Result, error) {
+			db, p, err := s.openLiveWriter()
+			if err != nil {
+				return tasks.Result{}, err
+			}
+			defer s.closeLiveWriter(db)
+			return work(db, p, report)
+		})
 	})
 	if err != nil {
 		s.writer.Unlock()
@@ -94,6 +96,8 @@ func (s *Service) ServiceShutdown() error {
 	s.tasks.Wait()
 	err := s.saveTask()
 	s.stopping = true
+	s.activity.record("app_stop", map[string]bool{"saved": err == nil})
+	s.activity.disable()
 	return err
 }
 

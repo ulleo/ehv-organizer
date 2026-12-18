@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { configure, currentPaths, preview, reveal, selectPath, syncTags, type Paths, type Setup, type TagSyncResult } from './settings'
+import { configure, currentPaths, preview, reveal, revealLogs, selectPath, syncTags, type Paths, type Setup, type TagSyncResult } from './settings'
 import type { Page } from './library'
 
 const props = defineProps<{ writable: boolean }>()
@@ -180,6 +180,13 @@ function submit() {
             <input v-model.number="delay" type="number" min="0" step="0.1" aria-label="请求延迟（秒）" placeholder="沿用原值">
           </div>
         </details>
+        <div class="flex items-center justify-between gap-3">
+          <div class="text-xs leading-5 text-slate-600">
+            <p>日志仅保存在本机，记录操作名称、结果和耗时，不会自动上传。</p>
+            <p>不记录搜索词、路径、标题或凭据。</p>
+          </div>
+          <button type="button" class="secondary shrink-0" @click="run(revealLogs)">打开日志目录</button>
+        </div>
         <p class="text-sm text-slate-500">下载源和导出库只读。保存设置不会自动扫描或打包。</p>
         <p v-if="error" role="alert" class="break-words text-sm text-rose-700">{{ error }}</p>
         <footer class="sticky bottom-0 -mx-6 -mb-6 flex justify-end gap-3 border-t border-slate-100 bg-white px-6 py-3">

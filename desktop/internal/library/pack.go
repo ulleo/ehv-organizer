@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"time"
 
 	"github.com/ulleo/ehv-organizer/desktop/internal/cbz"
 )
@@ -127,6 +128,11 @@ type packJob struct {
 	requirePages bool
 	result       PackResult
 	done         chan error
+	writeTime    time.Duration
+	syncTime     time.Duration
+	waitTime     time.Duration
+	publishTime  time.Duration
+	stage        string
 }
 
 func (disk packStorage) startPack(db *packSession, p Paths, book cbz.Book, parallel bool) (*packJob, error) {
@@ -195,9 +201,17 @@ func (j *packJob) writeTemp(f *os.File) error {
 	if prior.info == nil {
 		prior = j.target
 	}
+	j.stage = "write"
+	started := time.Now()
 	err := writeArchive(f, j.book, prior, &j.result, j.requirePages)
+	j.writeTime = time.Since(started)
 	if err == nil {
+		started = time.Now()
 		err = j.Sync(f)
+		j.syncTime = time.Since(started)
+		if err != nil {
+			j.stage = "sync"
+		}
 	}
 	prepared, statErr := f.Stat()
 	closeErr := f.Close()
@@ -222,8 +236,20 @@ func (j *packJob) close() error {
 	return nil
 }
 
+func (j *packJob) waitTemp() error {
+	started := time.Now()
+	err := <-j.done
+	j.waitTime = time.Since(started)
+	return err
+}
+
 func (j *packJob) finish(db *packSession, p Paths) (result *PackResult, err error) {
-	err = <-j.done
+	err = j.waitTemp()
+	if err == nil {
+		j.stage = "publish"
+		started := time.Now()
+		defer func() { j.publishTime = time.Since(started) }()
+	}
 	defer func() {
 		if issue := j.close(); issue != nil {
 			if err != nil {
@@ -281,6 +307,9 @@ func (j *packJob) finish(db *packSession, p Paths) (result *PackResult, err erro
 	}
 	if err == nil {
 		err = j.Commit(tx)
+		if err != nil {
+			j.stage = "commit"
+		}
 	}
 	if err != nil {
 		tx.Rollback()

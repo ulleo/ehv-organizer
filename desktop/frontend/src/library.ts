@@ -1,4 +1,5 @@
-import { Call } from '@wailsio/runtime'
+import { Call, dialogs, service } from './bridge'
+export { dialogs, service }
 
 export interface Manga {
   gid: string
@@ -20,10 +21,6 @@ export interface Page {
   page_size: number
   items: Manga[]
 }
-
-const pkg = 'github.com/ulleo/ehv-organizer/desktop/internal/library'
-export const service = pkg + '.Service'
-export const dialogs = pkg + '.Dialogs'
 
 export function openLibrary(): Promise<Page | null> {
   return Call.ByName(service + '.Open')

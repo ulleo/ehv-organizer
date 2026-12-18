@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
+import { recordView } from './bridge'
 import { searchManga, type Page } from './library'
 import { provideLibraryViews } from './editor'
 import { states } from './status'
@@ -29,6 +30,12 @@ let query = { number: page.value.page, keyword: '', keepDetail: true }
 const views = provideLibraryViews(!!props.initial.writable, () => search(query.number, query.keyword, query.keepDetail))
 
 defineExpose({ refresh: views.refresh })
+
+watch(tree, active => recordView(active ? 'TreeView' : 'ListView'))
+watch([treeKeyword, treeStatus], (_, __, onCleanup) => {
+  const timer = window.setTimeout(() => recordView('TreeFilter'), 300)
+  onCleanup(() => window.clearTimeout(timer))
+})
 
 async function search(number = 1, keyword = title.value, keepDetail = false) {
   query = { number, keyword, keepDetail }

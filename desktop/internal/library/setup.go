@@ -47,7 +47,11 @@ func (s *Service) Configure(req Setup) (*Page, error) {
 	}
 	saved, err := s.savedPaths()
 	if err != nil {
+		s.activity.disable()
 		return nil, err
+	}
+	if s.activity != nil {
+		s.activity.protect(p.Download, p.Export, p.Database, p.Kavita)
 	}
 	if err := s.validatePaths(p); err != nil {
 		return nil, err
