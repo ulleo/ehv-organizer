@@ -5,7 +5,7 @@ import LibraryBrowser from './LibraryBrowser.vue'
 import TaskBar from './TaskBar.vue'
 import FetchTagsButton from './FetchTagsButton.vue'
 import { provideTasks } from './tasks'
-import { startPackAll, startScan } from './taskApi'
+import { startDeepScan, startPackAll, startScan } from './taskApi'
 import Settings from './Settings.vue'
 import { resume } from './settings'
 
@@ -14,6 +14,7 @@ const { start, running, restoreTasks } = provideTasks(() => browser.value?.refre
 const generation = ref(0)
 const settings = ref(false)
 const confirmPack = ref(false)
+const deepScanDialog = ref<HTMLDialogElement>()
 const page = ref<Page>()
 const busy = ref(false)
 const error = ref('')
@@ -45,7 +46,8 @@ async function load(restore = false) {
 
 <template>
   <main :inert="settings || confirmPack" class="flex h-screen flex-col" :aria-busy="busy">
-    <header class="flex items-center gap-2 min-[960px]:gap-3 border-b border-slate-200 bg-white px-7 py-4 [@media(max-height:640px)]:py-2">
+    <header class="flex items-center gap-2 min-[960px]:gap-3 border-b border-slate-200 bg-white px-7 py-4 [@media(max-height:640px)]:py-2"
+            :class="{ 'max-[1040px]:[&_button]:px-2!': page?.writable }">
       <svg class="size-8 shrink-0 rounded-lg bg-teal-700 p-1.5 text-white" viewBox="0 0 24 24"
            fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
         <path d="M4 4v16M9 4v16M14 5l6 14M3 15h7" />
@@ -57,7 +59,10 @@ async function load(restore = false) {
       <span v-if="page" class="ml-auto shrink-0 rounded-md bg-teal-50 px-2 py-1 text-xs font-medium text-teal-800">
         {{ !page.writable ? '只读模式' : running ? '工作库 · 暂停写入' : '工作库 · 可写' }}
       </span>
-      <button v-if="page?.writable" class="primary shrink-0" :disabled="busy || running" @click="start(startScan)">离线扫描</button>
+      <button v-if="page?.writable" class="primary shrink-0" :disabled="busy || running"
+              title="同步下载记录，核对路径和元数据。同一书库中已入库的作品跳过逐页校验。" @click="start(startScan)">离线扫描</button>
+      <button v-if="page?.writable" class="secondary shrink-0" :disabled="busy || running" aria-haspopup="dialog"
+              title="执行离线扫描并逐页校验 CBZ 图片，耗时较长" @click="deepScanDialog?.showModal()">深度校验</button>
       <FetchTagsButton v-if="page?.writable" :disabled="busy" />
       <button v-if="page?.writable" class="secondary shrink-0" :disabled="busy || running" @click="confirmPack = true">全库打包</button>
       <button v-if="page" class="secondary shrink-0" :disabled="busy || running" @click="load()">只读打开…</button>
@@ -114,4 +119,16 @@ async function load(restore = false) {
   </section>
   <Settings v-if="settings" :writable="!!page?.writable" @opened="opened" @synced="browser?.refresh()"
             @saved="settings = false; browser?.refresh()" @cancel="settings = false" />
+  <dialog v-if="page?.writable" ref="deepScanDialog" aria-labelledby="deep-scan-heading" aria-describedby="deep-scan-description"
+          class="m-auto w-full max-w-md rounded-2xl bg-white p-6 text-slate-800 shadow-xl backdrop:bg-slate-950/30">
+    <h2 id="deep-scan-heading" class="text-xl font-semibold">深度校验</h2>
+    <div id="deep-scan-description" class="my-4 space-y-2 text-sm leading-6 text-slate-600">
+      <p>本次会执行离线扫描，同步下载记录并核对 CBZ，还会逐页校验图片的 CRC。耗时较长，期间可继续浏览。</p>
+      <p>发现损坏的 CBZ 时，会在工作库中将对应作品标记为待重打，不会修改下载源或 CBZ 文件。</p>
+    </div>
+    <div class="flex justify-end gap-3">
+      <button class="secondary" autofocus @click="deepScanDialog?.close()">取消</button>
+      <button class="primary" :disabled="busy || running" @click="deepScanDialog?.close(); start(startDeepScan)">开始校验</button>
+    </div>
+  </dialog>
 </template>

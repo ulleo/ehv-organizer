@@ -45,7 +45,7 @@ func (r scanRecord) missing(lib *cbz.Library) bool {
 	return os.IsNotExist(err)
 }
 
-func reconcile(tx *sql.Tx, p Paths, available bool, conflicts map[string]bool, report tasks.Report, result *tasks.Result) error {
+func reconcile(tx *sql.Tx, p Paths, available bool, conflicts map[string]bool, mode scanMode, report tasks.Report, result *tasks.Result) error {
 	rows, err := tx.Query(`SELECT gid,source_path,coalesce(packed_path,''),status,
 		`+rootQuery+` FROM manga ORDER BY gid`, initialArchiveRoot)
 	if err != nil {
@@ -105,7 +105,16 @@ func reconcile(tx *sql.Tx, p Paths, available bool, conflicts map[string]bool, r
 			if err != nil {
 				return err
 			}
-			problem = lib.Verify(book)
+			// A previous deep scan may have found a bad page. Matching XML
+			// alone must never restore that book or move it to a new root.
+			if mode == quickScan && r.status == "packed" && r.root == lib.Root() {
+				problem = lib.VerifyMetadata(book)
+			} else {
+				problem = lib.Verify(book)
+				if problem == nil {
+					result.Verified++
+				}
+			}
 		}
 		if problem != nil {
 			if r.status == "packed" {

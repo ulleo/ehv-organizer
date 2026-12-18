@@ -71,6 +71,11 @@ func TestActivityLifecyclePrivacyAndPack(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.tasks.Wait()
+	d.RecordAction("StartDeepScan", "ok", 1)
+	if _, err := s.StartDeepScan(); err != nil {
+		t.Fatal(err)
+	}
+	s.tasks.Wait()
 	s.observeTask("scanning", func(int, int, string) {}, func(report tasks.Report) (tasks.Result, error) {
 		for i := 1; i <= 200; i++ {
 			report(i, 200, "private-title")
@@ -98,7 +103,10 @@ func TestActivityLifecyclePrivacyAndPack(t *testing.T) {
 	if !strings.Contains(data, `"outcome":"download"`) {
 		t.Fatal("未记录下载源错误分类")
 	}
-	if strings.Count(data, `"event":"task_progress"`) > 5 || strings.Count(data, `"name":"Search"`) != 1 {
+	if !strings.Contains(data, `"name":"StartDeepScan"`) || !strings.Contains(data, `"phase":"deep_scanning"`) || !strings.Contains(data, `"verified":1`) {
+		t.Fatal("未记录深度校验操作、模式或通过完整校验的数量")
+	}
+	if strings.Count(data, `"event":"task_progress"`) > 6 || strings.Count(data, `"name":"Search"`) != 1 {
 		t.Fatal("重复记录进度或操作")
 	}
 	reopened := withDiagnostics(t, root)

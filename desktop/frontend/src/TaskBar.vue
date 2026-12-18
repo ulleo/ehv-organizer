@@ -1,8 +1,13 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useTasks } from './tasks'
 import PackProgressBar from './PackProgressBar.vue'
 
 const { progress, error, running } = useTasks()!
+const scanLabel = computed(() => {
+  if (progress.value?.phase === 'scanning') return '离线扫描'
+  if (progress.value?.phase === 'deep_scanning') return '深度校验'
+})
 </script>
 
 <template>
@@ -12,13 +17,16 @@ const { progress, error, running } = useTasks()!
       <PackProgressBar v-if="progress?.status === 'running' && progress.packing"
                        :pack="progress.packing" :total="progress.total" />
       <div v-else-if="progress?.status === 'running'" role="status" class="flex items-center gap-3 text-teal-800">
+        <span v-if="scanLabel" class="shrink-0 font-semibold">{{ scanLabel }}</span>
         <progress class="h-2 w-32 shrink-0 accent-teal-700" :value="progress.total && progress.phase !== 'packing' ? progress.current : undefined"
                   :max="progress.total || 1" aria-label="任务进度" />
         <span v-if="progress.total && (progress.phase !== 'packing' || progress.current < progress.total)" class="tabular-nums">{{ progress.current }} / {{ progress.total }}</span>
         <span class="truncate">{{ progress.message || '正在准备…' }}</span>
         <span class="ml-auto shrink-0 text-xs text-slate-500">退出前会等待任务完成</span>
       </div>
-      <p v-else-if="progress?.status === 'failed'" role="alert" class="text-rose-800">{{ progress.message }}</p>
+      <p v-else-if="progress?.status === 'failed'" role="alert" class="text-rose-800">
+        <template v-if="scanLabel">{{ scanLabel }}失败 · </template>{{ progress.message }}
+      </p>
       <div v-else-if="progress?.result" role="status" class="max-h-44 overflow-auto">
         <p v-if="progress.phase === 'packing'" :class="progress.result.failed ? 'text-rose-800' : 'text-teal-800'">
           打包 {{ progress.result.total }} 本 · 成功 {{ progress.result.success }} · 未变化跳过 {{ progress.result.skipped }} · 失败 {{ progress.result.failed }}
@@ -30,6 +38,7 @@ const { progress, error, running } = useTasks()!
           整理 {{ progress.result.total }} 本 · 成功 {{ progress.result.success }} · 失败 {{ progress.result.failed }}
         </p>
         <p v-else class="text-teal-800">
+          <template v-if="progress.phase === 'deep_scanning'">深度校验完成 · CBZ 校验通过 {{ progress.result.verified ?? 0 }} 本 ·</template>
           扫描 {{ progress.result.total }} 本 · 新增 {{ progress.result.new }} · 更新 {{ progress.result.updated }}
           · 清理 {{ progress.result.removed }} · 待重打 {{ progress.result.stale_packed }} · 恢复已入库 {{ progress.result.restored_packed }}
           <strong v-if="progress.result.source_conflicts" class="text-amber-900">

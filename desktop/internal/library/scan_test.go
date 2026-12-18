@@ -25,13 +25,18 @@ func scanLibrary(t *testing.T, p library.Paths) *library.Service {
 
 func scan(t *testing.T, s *library.Service) tasks.Progress {
 	t.Helper()
-	id, err := s.StartScan()
+	return runScan(t, s, "scanning", s.StartScan)
+}
+
+func runScan(t *testing.T, s *library.Service, phase string, start func() (string, error)) tasks.Progress {
+	t.Helper()
+	id, err := start()
 	if err != nil || id == "" {
 		t.Fatal(id, err)
 	}
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
 		p, err := s.TaskProgress(id)
-		if err != nil || p.ID != id || p.Phase != "scanning" {
+		if err != nil || p.ID != id || p.Phase != phase {
 			t.Fatal(p, err)
 		}
 		if p.Status != "running" {
@@ -79,6 +84,50 @@ func TestOfflineScanOnlyTopLevelFoldersAndFinishBeforeShutdown(t *testing.T) {
 	}
 	if id, err := desktop(t, t.TempDir()).StartScan(); err == nil || id != "" {
 		t.Fatal("未打开工作库也能扫描")
+	}
+	if id, err := desktop(t, t.TempDir()).StartDeepScan(); err == nil || id != "" {
+		t.Fatal("未打开工作库也能深度校验")
+	}
+}
+
+func TestScanModeIsPerTaskAndChecksNewRootBeforeClaiming(t *testing.T) {
+	s, p := rebuildSetup(t, ordinary)
+	path := filepath.Join(p.Kavita, ordinary)
+	writeLegacy(t, path, oldEntry{"ComicInfo.xml", currentXML, zip.Deflate}, oldEntry{"1.jpg", "page", zip.Store})
+	original := readBytes(t, path)
+	editPack(t, s, "UPDATE manga SET status='packed'")
+	// No downloads remain. The archive still counts as a verified book.
+	deep := runScan(t, s, "deep_scanning", s.StartDeepScan)
+	if deep.Status != "completed" || deep.Result.Total != 0 || deep.Result.Verified != 1 {
+		t.Fatalf("未校验缺源旧包：%+v", deep)
+	}
+	if got := scan(t, s); got.Status != "completed" || got.Result.Verified != 0 || got.Result.StalePacked != 0 {
+		t.Fatalf("深度校验后应恢复默认快扫：%+v", got)
+	}
+
+	// The new library was offline at switch time. Its same-named CBZ has
+	// matching metadata but a damaged image. A quick scan cannot claim it.
+	root := filepath.Join(t.TempDir(), "offline")
+	s = switchArchiveRoot(t, s, root)
+	other := filepath.Join(root, ordinary)
+	if err := os.MkdirAll(filepath.Dir(other), 0700); err != nil {
+		t.Fatal(err)
+	}
+	corrupt := bytes.Replace(original, []byte("page"), []byte("bad!"), 1)
+	if err := os.WriteFile(other, corrupt, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := scan(t, s); got.Status != "completed" || got.Result.StalePacked != 1 || got.Result.Verified != 0 {
+		t.Fatalf("不同书库中的坏包被接受：%+v", got)
+	}
+	if err := os.WriteFile(other, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := scan(t, s); got.Status != "completed" || got.Result.RestoredPacked != 1 || got.Result.Verified != 1 {
+		t.Fatalf("完整校验后未能恢复：%+v", got)
+	}
+	if !bytes.Equal(original, readBytes(t, path)) {
+		t.Fatal("原书库文件被修改")
 	}
 }
 
