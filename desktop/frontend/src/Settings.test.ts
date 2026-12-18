@@ -85,11 +85,60 @@ it('未设置翻译文件或路径已修改时禁止同步，保存设置也不�
   }
 })
 
+it('日常设置收起工作库操作，切换时默认打开已有库，返回后保留路径和网络草稿', async () => {
+  currentNetwork.mockResolvedValue({ cookie: 'sample', proxy: '', delay: 1 })
+  const panel = mount(Settings, { props: { writable: true } })
+  await flushPromises()
+  const button = (label: string) => panel.findAll('button').find(b => b.text() === label)!
+  const input = (label: string) => panel.get<HTMLInputElement>('input[aria-label="'+label+'"]')
+  expect(panel.find('[aria-pressed]').exists()).toBe(false)
+  expect(input('工作库').element.readOnly).toBe(true)
+  await input('下载源').setValue('/sample/draft')
+  await panel.get('summary').trigger('click')
+  await panel.get('details').trigger('toggle')
+  await flushPromises()
+  await panel.get('button[aria-label="清除 Cookie"]').trigger('click')
+  await button('切换工作库').trigger('click')
+  expect(button('打开工作库').attributes('aria-pressed')).toBe('true')
+  expect(panel.get('footer').text()).toContain('返回设置')
+  expect(panel.get('footer').text()).not.toContain('取消')
+  expect(panel.text()).toContain('只保存一套路径和网络设置')
+  expect(input('工作库').element.value).toBe('')
+  const paths = panel.get('details')
+  expect(paths.get('summary').text()).toContain('其他路径')
+  expect(paths.attributes('open')).toBeUndefined()
+  await paths.get('summary').trigger('click')
+  expect(input('下载源').element.value).toBe('')
+  await input('下载源').setValue('/sample/other')
+  await button('返回设置').trigger('click')
+  expect(panel.emitted('cancel')).toBeUndefined()
+  expect(saved).not.toHaveBeenCalled()
+  expect(currentPaths).toHaveBeenCalledTimes(1)
+  expect(input('下载源').element.value).toBe('/sample/draft')
+  expect(input('工作库').element.value).toBe('/sample/work.db')
+  await panel.get('form').trigger('submit')
+  await flushPromises()
+  expect(saved.mock.lastCall?.[0]).toMatchObject({ mode: 'save', cookie: '', paths: { ehviewer_download: '/sample/draft' } })
+  expect(panel.emitted('saved')).toHaveLength(1)
+})
+
+it('首次使用或只读打开时直接提供三项工作库操作，默认新建', async () => {
+  const panel = mount(Settings, { props: { writable: false } })
+  const options = panel.findAll('button[aria-pressed]')
+  expect(options.map(b => b.text())).toEqual(['打开工作库', '新建工作库', '从旧库导入'])
+  expect(options.find(b => b.attributes('aria-pressed') === 'true')?.text()).toBe('新建工作库')
+  expect(panel.text()).not.toContain('返回设置')
+  expect(panel.get('footer').text()).toContain('取消')
+  expect(currentPaths).not.toHaveBeenCalled()
+})
+
 it('离开当前设置后隐藏同步操作', async () => {
   const panel = mount(Settings, { props: { writable: true } })
   await flushPromises()
+  await panel.findAll('button').find(b => b.text() === '切换工作库')!.trigger('click')
   for (const label of ['新建工作库', '从旧库导入', '打开工作库']) {
     await panel.findAll('button').find(b => b.text() === label)!.trigger('click')
+    if (label === '打开工作库') await panel.get('summary').trigger('click')
     await panel.get('[aria-label="标签翻译"]').setValue('/sample/tags.json')
     expect(panel.text()).not.toContain('同步标签翻译')
   }
@@ -127,15 +176,21 @@ it('各设置页都能独立打开日志目录，不提交或清空草稿', asyn
   const panel = mount(Settings, { props: { writable: true } })
   await flushPromises()
   const button = (label: string) => panel.findAll('button').find(b => b.text() === label)!
-  for (const mode of ['当前设置', '新建工作库', '从旧库导入', '打开工作库']) {
-    await button(mode).trigger('click')
-    await flushPromises()
+  async function checkDraft() {
     const source = panel.get<HTMLInputElement>('[aria-label="下载源"]')
     await source.setValue('/sample/draft')
     await button('打开日志目录').trigger('click')
     await flushPromises()
     expect(source.element.value).toBe('/sample/draft')
   }
+  await checkDraft()
+  await button('切换工作库').trigger('click')
+  await panel.get('summary').trigger('click')
+  await checkDraft()
+  await button('新建工作库').trigger('click')
+  await checkDraft()
+  await button('从旧库导入').trigger('click')
+  await checkDraft()
   expect(revealLogs.mock.calls).toEqual([[], [], [], []])
   expect(saved).not.toHaveBeenCalled()
 })
@@ -227,18 +282,30 @@ it('取消清空不会保存，可在清空后直接重新填写', async () => {
   expect(saved).not.toHaveBeenCalled()
 })
 
-it('切到新建或导入时不带入当前库的凭据', async () => {
+it('切到新建、导入或打开时不带入当前库的凭据，提交时不误清空', async () => {
   currentNetwork.mockResolvedValue({ cookie: 'sample=abc', proxy: 'http://localhost:7890', delay: 0 })
   const panel = mount(Settings, { props: { writable: true } })
   await flushPromises()
   await panel.get('summary').trigger('click')
   await panel.get('details').trigger('toggle')
   await flushPromises()
+  await panel.findAll('button').find(b => b.text() === '切换工作库')!.trigger('click')
   for (const label of ['新建工作库', '从旧库导入', '打开工作库']) {
     await panel.findAll('button').find(b => b.text() === label)!.trigger('click')
-    await panel.get('details').trigger('toggle')
+    const network = panel.findAll('details').find(d => d.get('summary').text() === 'ExHentai 网络设置')!
+    await network.get('summary').trigger('click')
+    await network.trigger('toggle')
     expect(panel.get<HTMLInputElement>('[aria-label="Cookie"]').element.value).toBe('')
     expect(panel.get<HTMLInputElement>('[aria-label="代理地址"]').element.value).toBe('')
   }
   expect(currentNetwork).toHaveBeenCalledTimes(1)
+  await panel.get('[aria-label="工作库"]').setValue('/sample/work.db')
+  await panel.get('form').trigger('submit')
+  await flushPromises()
+  const submitted = saved.mock.lastCall?.[0]
+  expect(submitted.mode).toBe('open')
+  expect(submitted.cookie).toBeUndefined()
+  expect(submitted.proxy).toBeUndefined()
+  expect(submitted.delay).toBeUndefined()
+  expect(panel.emitted('opened')).toHaveLength(1)
 })
