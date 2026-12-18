@@ -448,6 +448,21 @@ it('扫描摘要单独统计来源冲突，展开提示可逐行核对完整目�
   app.unmount()
 })
 
+it('没有来源冲突时也能在扫描提示中逐行核对缺少下载记录的作品', async () => {
+  const warning = 'EhViewer 导出库缺少 2 本漫画的下载记录，其中 0 本待整理。\n· ehv:1 · 已入库 · 保留原资料 · 春\n· ehv:2 · 已入库 · 保留原资料 · 夏'
+  api.resume.mockResolvedValue(page)
+  api.taskProgress.mockResolvedValue({ ...completed, result: { ...completed.result, warnings: [warning] } })
+  api.taskSeen.mockResolvedValue(true)
+  api.searchManga.mockResolvedValue(page)
+  const app = mount(App)
+  await flushPromises()
+  const details = app.get('[aria-label="后台任务"] details')
+  await details.get('summary').trigger('click')
+  expect(details.get('ul').classes()).toContain('whitespace-pre-wrap')
+  expect(details.get('li').element.textContent).toBe(warning)
+  app.unmount()
+})
+
 it('重开窗口后追踪原任务，忽略其他 ID 并显示实际失败原因', async () => {
   api.resume.mockResolvedValue(page)
   api.taskProgress.mockResolvedValueOnce({ ...completed, status: 'running', current: 1, total: 2, message: '核对 CBZ', result: null })
