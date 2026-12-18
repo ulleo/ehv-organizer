@@ -133,6 +133,41 @@ const folders: library.TreeNode[] = [
   ] },
 ]
 
+test('目录树按完整 GID 临时展开路径，纯数字仍能匹配标题，状态筛选仍生效', async () => {
+  vi.mocked(library.loadTree).mockResolvedValue(folders)
+  const view = mount(LibraryBrowser, { props: { initial: page } })
+  await click(view, '目录树')
+  const tree = view.get('[aria-label="漫画目录树"]')
+  const search = view.get('[aria-label="搜索目录树"]')
+  const rows = () => tree.findAll('[data-gid]').map(row => row.attributes('title'))
+  await search.setValue('2')
+  expect(rows()).toEqual(['Ch.2 春', 'Ch.3 夏'])
+  expect(tree.get('[data-gid="ehv:2"]').text()).toContain('ehv:2')
+  expect(tree.get('[data-gid="ehv:1"]').text()).not.toContain('ehv:1')
+  await search.setValue(' EHV:2 ')
+  expect(rows()).toEqual(['Ch.3 夏'])
+  expect(view.find('[aria-label="漫画详情"]').exists()).toBe(false)
+  await view.get('[aria-label="目录树状态"]').setValue('organized')
+  expect(rows()).toEqual([])
+  expect(tree.text()).toContain('没有匹配的目录或漫画')
+  await click(view, '清除筛选')
+  expect(tree.get('button[title="作者"]').attributes('aria-expanded')).toBe('false')
+  view.unmount()
+})
+
+test('编号过滤后从系列查看其他成员时，定位的路径仍然展开', async () => {
+  vi.mocked(library.loadTree).mockResolvedValue(folders)
+  vi.mocked(library.getDetail).mockResolvedValue(detail)
+  const view = mount(LibraryBrowser, { props: { initial: page } })
+  await click(view, '目录树')
+  await view.get('[aria-label="搜索目录树"]').setValue('ehv:2')
+  await click(view, '春夏')
+  await view.get('button[aria-label="查看 Ch.2 春"]').trigger('click')
+  await flushPromises()
+  expect(view.get('button[aria-current="true"]').attributes('title')).toBe('Ch.2 春')
+  view.unmount()
+})
+
 test.each([false, true])('从列表定位后展开路径并滚动，刷新不抢回选择，可写 %s', async writable => {
   const scroll = vi.fn()
   const original = HTMLElement.prototype.scrollIntoView

@@ -91,14 +91,14 @@ function clearTreeFilters() {
       <span v-if="!tree" class="text-sm text-slate-600" aria-live="polite">共 {{ page.total }} 本</span>
       <form v-if="!tree" role="search" class="ml-auto flex items-center gap-2" @submit.prevent="search()">
         <button v-if="title || status || appliedTitle" type="button" class="text-teal-800" @click="title = ''; filter('total')">清除筛选</button>
-        <input v-model="title" type="search" aria-label="搜索标题" placeholder="原标题或整理后标题"
+        <input v-model="title" type="search" aria-label="搜索标题" placeholder="原标题、整理后标题或 GID"
                class="w-56 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:outline-teal-700">
         <button class="primary" type="submit">搜索</button>
       </form>
       <div v-else role="search" aria-label="目录树筛选" class="ml-auto flex min-w-0 items-center gap-2">
         <button v-if="treeKeyword || treeStatus" type="button" class="shrink-0 text-teal-800"
                 @click="clearTreeFilters">清除筛选</button>
-        <input v-model="treeKeyword" type="search" aria-label="搜索目录树" placeholder="搜索目录、系列或标题"
+        <input v-model="treeKeyword" type="search" aria-label="搜索目录树" placeholder="搜索目录、系列、标题或 GID"
                class="min-w-0 w-60 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:outline-teal-700">
         <select v-model="treeStatus" aria-label="目录树状态"
                 class="shrink-0 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:outline-teal-700">

@@ -8,7 +8,7 @@ const props = defineProps<{
   node: TreeNode
   selected?: TreeNode
   movable: boolean
-  matches?: ReadonlySet<TreeNode>
+  matches?: { visible: ReadonlySet<TreeNode>; gidPath: ReadonlySet<TreeNode> }
   revealFolders?: boolean
   peek?: boolean
   expandPath?: TreeNode[]
@@ -20,13 +20,21 @@ if (!props.node.gid) {
   watch(() => props.expandPath, path => {
     if (path?.includes(props.node)) expanded.value = true
   }, { immediate: true })
+  // Only undo expansion caused by the GID filter, leaving already open folders alone.
+  watch(() => props.matches?.gidPath.has(props.node), (show, _, onCleanup) => {
+    if (!show || expanded.value) return
+    expanded.value = true
+    onCleanup(() => {
+      if (!props.expandPath?.includes(props.node)) expanded.value = false
+    })
+  }, { immediate: true })
 }
-const visible = computed(() => !props.matches || props.matches.has(props.node))
+const visible = computed(() => !props.matches || props.matches.visible.has(props.node))
 const folder = computed(() => !props.node.gid && !props.node.series_id && props.node.name !== '待整理' ? props.node.name : undefined)
 // Keep directory instances mounted so clearing the filter restores expansion.
 const children = computed(() => {
   if (!expanded.value && props.peek) return props.node.children?.filter(child => child.series_id)
-  const matches = props.matches
+  const matches = props.matches?.visible
   return matches ? props.node.children?.filter(child => !child.gid || matches.has(child)) : props.node.children
 })
 
@@ -51,6 +59,7 @@ function select() {
       <span class="truncate" :class="{ 'font-semibold': !node.gid }">
         {{ node.name === '_unknown' && !node.gid ? '未分组' : node.name }}
       </span>
+      <span v-if="node.gid && matches?.gidPath.has(node)" class="shrink-0 font-mono text-xs text-teal-700">{{ node.gid }}</span>
       <span v-if="node.ambiguous" class="shrink-0 text-xs text-amber-800">多作者</span>
       <span v-if="node.is_special" class="shrink-0 text-xs text-violet-800">特典</span>
       <span v-if="node.status" class="ml-auto shrink-0 rounded-md px-2 py-1 text-xs" :class="states[node.status]?.color">

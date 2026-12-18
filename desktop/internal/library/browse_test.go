@@ -63,6 +63,10 @@ func TestSearchBothTitlesAndKeepLibraryCounts(t *testing.T) {
 		{"_", "pending", []string{"ehv:1"}},
 		{"原题", "organized", []string{"ehv:2"}},
 		{"_", "packed", nil},
+		{"1", "", []string{"ehv:1", "ehv:4", "ehv:3", "ehv:2"}},
+		{"1", "packed", []string{"ehv:3"}},
+		{" EHV:2 ", "", []string{"ehv:2"}},
+		{"ehv:2", "pending", nil},
 	} {
 		page, err := books.Search(3, tc.title, tc.status)
 		if err != nil {
@@ -75,6 +79,22 @@ func TestSearchBothTitlesAndKeepLibraryCounts(t *testing.T) {
 			if m.GID != tc.want[i] {
 				t.Errorf("筛选 %+v 的第 %d 本 = %s", tc, i+1, m.GID)
 			}
+		}
+	}
+}
+
+func TestSearchExactGIDBeforePagination(t *testing.T) {
+	books := openBrowsingSample(t, `
+      INSERT INTO manga (gid,title,status,updated_at) VALUES
+        ('ehv:42','春','organized','2026-01-01'),
+        ('ehv:420','夏','packed','2026-01-01');
+      WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<20)
+      INSERT INTO manga (gid,title,status,updated_at)
+      SELECT 'ehv:' || n, '第42话', 'packed', '2026-12-01' FROM seq;`)
+	for number, want := range []string{"ehv:42", "ehv:20"} {
+		page, err := books.Search(number+1, "42", "")
+		if err != nil || page.Total != 21 || len(page.Items) == 0 || page.Items[0].GID != want {
+			t.Fatalf("编号查询第 %d 页 = %+v, %v", number+1, page, err)
 		}
 	}
 }
