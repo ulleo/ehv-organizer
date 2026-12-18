@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { configure, currentPaths, preview, reveal, revealLogs, selectPath, syncTags, type Paths, type Setup, type TagSyncResult } from './settings'
+import { configure, currentNetwork, currentPaths, preview, reveal, revealLogs, selectPath, syncTags, type NetworkSettings, type Paths, type Setup, type TagSyncResult } from './settings'
 import type { Page } from './library'
 
 const props = defineProps<{ writable: boolean }>()
@@ -20,8 +20,9 @@ function blank(mode: Setup['mode']): Setup {
 }
 
 const setup = ref(blank(props.writable ? 'save' : 'create'))
-const secrets = [['cookie', 'Cookie'], ['proxy', '代理地址']] as const
-const network = ref({ cookie: '', proxy: '', clear: { cookie: false, proxy: false } })
+const networkFields = [['cookie', 'Cookie'], ['proxy', '代理地址']] as const
+const network = ref({ cookie: '', proxy: '' })
+const savedNetwork = ref<NetworkSettings>()
 const delay = ref<number | ''>('')
 const busy = ref(false)
 const error = ref('')
@@ -43,7 +44,8 @@ async function run(action: () => Promise<void>) {
 
 function change(mode: Setup['mode']) {
   setup.value = blank(mode)
-  network.value = { cookie: '', proxy: '', clear: { cookie: false, proxy: false } }
+  savedNetwork.value = undefined
+  network.value = { cookie: '', proxy: '' }
   delay.value = mode === 'create' ? 1.5 : ''
   error.value = ''
   savedTranslations.value = ''
@@ -55,6 +57,17 @@ function change(mode: Setup['mode']) {
 }
 
 onMounted(() => change(setup.value.mode))
+
+function showNetwork(event: Event) {
+  if (!current.value || savedNetwork.value || !(event.target as HTMLDetailsElement).open) return
+  run(async () => {
+    const values = await currentNetwork()
+    savedNetwork.value = values
+    network.value.cookie = values.cookie
+    network.value.proxy = values.proxy
+    delay.value = values.delay
+  })
+}
 
 function syncTranslations() {
   if (!canSync.value) return
@@ -87,12 +100,12 @@ function choose(field: keyof Paths | 'legacy_database' | 'legacy_config', kind: 
 function submit() {
   run(async () => {
     const request: Setup = { ...setup.value }
-    for (const [key] of secrets) {
+    // Sending even an unchanged Cookie would detach a legacy Cookie file.
+    for (const [key] of networkFields) {
       const value = network.value[key].trim()
-      if (network.value.clear[key]) request[key] = ''
-      else if (value) request[key] = value
+      if (value !== (savedNetwork.value?.[key] ?? '').trim()) request[key] = value
     }
-    if (delay.value !== '') request.delay = delay.value
+    if (delay.value !== '' && delay.value !== savedNetwork.value?.delay) request.delay = delay.value
     const page = await configure(request)
     if (setup.value.mode === 'save') emit('saved')
     else emit('opened', page)
@@ -111,7 +124,7 @@ function submit() {
             <button v-if="writable || mode !== 'save'" type="button" class="grow"
                     :aria-pressed="setup.mode === mode"
                     :class="setup.mode === mode ? 'bg-white text-teal-800 shadow-sm' : 'text-slate-600'"
-                    @click="change(mode)">{{ mode === 'save' ? '当前设置' : title }}</button>
+                    @click="mode !== setup.mode && change(mode)">{{ mode === 'save' ? '当前设置' : title }}</button>
           </template>
         </div>
         <template v-if="setup.mode === 'import'">
@@ -164,20 +177,21 @@ function submit() {
             </template>
           </div>
         </div>
-        <details class="space-y-3 rounded-lg border border-slate-200 px-3 py-2 text-sm">
+        <details :key="setup.mode" :inert="busy" class="space-y-3 rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                 @toggle="showNetwork">
           <summary class="cursor-pointer font-medium">ExHentai 网络设置</summary>
-          <p class="text-xs text-slate-600">留空保留原值。凭据保存在本机设置文件中，请勿分享该文件。</p>
-          <div v-for="[key, label] in secrets" :key="key" class="field">
+          <div v-for="[key, label] in networkFields" :key="key" class="field">
             <span>{{ label }}</span>
-            <input v-model="network[key]" :aria-label="label" type="password" autocomplete="off"
-                   :disabled="network.clear[key]" placeholder="输入新值">
-            <label class="flex items-center gap-1">
-              <input v-model="network.clear[key]" type="checkbox" :aria-label="'清除 ' + label">清除
-            </label>
+            <div class="relative min-w-0 grow">
+              <input v-model="network[key]" :aria-label="label" type="text" autocomplete="off" autocapitalize="off"
+                     autocorrect="off" spellcheck="false" class="w-full pr-10!" placeholder="可选">
+              <button v-if="network[key]" type="button" class="clear-input" :aria-label="'清除 ' + label"
+                      :title="'清除' + label + '，保存后生效'" @click="network[key] = ''">×</button>
+            </div>
           </div>
           <div class="field">
             <span>延迟（秒）</span>
-            <input v-model.number="delay" type="number" min="0" step="0.1" aria-label="请求延迟（秒）" placeholder="沿用原值">
+            <input v-model.number="delay" type="number" min="0" step="any" aria-label="请求延迟（秒）" placeholder="沿用原值">
           </div>
         </details>
         <div class="flex items-center justify-between gap-3">
@@ -202,5 +216,8 @@ function submit() {
 @reference "./style.css";
 .field { @apply flex items-center gap-2 text-sm; }
 .field > span:first-child { @apply w-20 shrink-0 text-slate-600; }
+.clear-input {
+  @apply absolute right-1 top-1/2 size-7 -translate-y-1/2 rounded-full p-0 text-lg leading-none text-slate-500 hover:bg-slate-100 hover:text-slate-800;
+}
 input:not([type=checkbox]) { @apply min-w-0 grow rounded-lg border border-slate-300 px-3 py-2 outline-teal-700 read-only:bg-slate-100; }
 </style>

@@ -289,11 +289,17 @@ exhentai:
 			if _, err := next.Resume(); err != nil {
 				t.Fatal(err)
 			}
+			expected := fallback
+			if direct {
+				expected = cookie
+			}
+			if network := next.NetworkSettings(); network.Cookie != expected || network.Delay != 0 {
+				t.Fatal("网络设置与实际请求使用的 Cookie 或延迟不符")
+			}
+			if !direct && (next.Settings().CookieFile == "" || next.Settings().Network.Cookie != "") {
+				t.Fatal("查看网络设置不应解除 Cookie 文件关联或把文件内容存入配置")
+			}
 			simulateWebsite(t, func(r *http.Request) (*http.Response, error) {
-				expected := fallback
-				if direct {
-					expected = cookie
-				}
 				if r.Header.Get("Cookie") != expected {
 					return webPage(403, "")
 				}
@@ -301,6 +307,12 @@ exhentai:
 			})
 			if got := fetchTags(t, next, []string{"ehv:1"}); got.Result.Fetched != 1 {
 				t.Fatal(got.Result)
+			}
+			if _, err := next.Configure(library.Setup{Mode: "save", Paths: req.Paths, Cookie: new("")}); err != nil {
+				t.Fatal(err)
+			}
+			if next.NetworkSettings().Cookie != "" || next.Settings().CookieFile != "" || string(readBytes(t, "private-cookie.txt")) != " "+fallback+"\n" {
+				t.Fatal("清除 Cookie 应解除文件关联并保留原文件")
 			}
 		})
 	}
@@ -359,7 +371,7 @@ func TestFetchTagsAcceptsCanonicalGalleryRedirect(t *testing.T) {
 	}
 }
 
-func TestNetworkSettingsUpdatePreserveAndClearWithoutEcho(t *testing.T) {
+func TestNetworkSettingsShowOnlyInNetworkPanelAndSupportClear(t *testing.T) {
 	s, p := fetchLibrary(t, library.Network{})
 	cookie, proxy := rand.Text(), "http://"+rand.Text()+"@localhost:7890"
 	update := func(fields map[string]any) {
@@ -390,6 +402,13 @@ func TestNetworkSettingsUpdatePreserveAndClearWithoutEcho(t *testing.T) {
 	if paths.Network.Cookie != cookie || paths.Network.Proxy != proxy || paths.Network.Delay != 2.5 {
 		t.Fatal("未保存网络设置")
 	}
+	view, err := json.Marshal(s.NetworkSettings())
+	var form library.Setup
+	if err != nil || json.Unmarshal(view, &form) != nil ||
+		form.Cookie == nil || *form.Cookie != cookie || form.Proxy == nil || *form.Proxy != proxy ||
+		form.Delay == nil || *form.Delay != 2.5 {
+		t.Fatal("网络表单未收到当前 Cookie、代理或延迟")
+	}
 	update(map[string]any{"proxy": "", "delay": 0})
 	if s.Settings().Network.Proxy != "" || s.Settings().Network.Delay != 0 {
 		t.Fatal("未清除代理或延迟")
@@ -404,6 +423,9 @@ func TestNetworkSettingsUpdatePreserveAndClearWithoutEcho(t *testing.T) {
 		t.Fatal(got.Result)
 	}
 	update(map[string]any{"cookie": ""})
+	if s.NetworkSettings() != (library.Network{}) {
+		t.Fatal("清除后网络表单仍包含旧值")
+	}
 	if got := fetchTags(t, s, []string{"ehv:1"}); got.Result.Skipped != 1 || !strings.Contains(strings.Join(got.Result.Warnings, " "), "Cookie") {
 		t.Fatal(got.Result)
 	}
