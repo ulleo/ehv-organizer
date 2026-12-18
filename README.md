@@ -63,3 +63,7 @@ uv run --frozen ehv-organizer
 uv run --frozen pytest -q
 node --test tests/frontend/*.mjs
 ```
+
+## 许可证
+
+EHV Organizer 的项目代码采用 [GNU 通用公共许可证第 3 版](LICENSE)，仅限第 3 版（`GPL-3.0-only`）。
