@@ -57,6 +57,22 @@ func (disk packStorage) packOne(db *packSession, p Paths, gid string) (*PackResu
 	if p.Kavita == "" {
 		return nil, errors.New("请先在设置中选择目标书库。")
 	}
+	book, err := db.loadBook(db, p, gid)
+	var job *packJob
+	if err == nil {
+		job, err = disk.startPack(db, p, book, false)
+	}
+	var result *PackResult
+	if err == nil {
+		result, err = job.finish(db, p)
+	}
+	if err != nil {
+		return nil, db.packFailed(p, gid, err)
+	}
+	return result, nil
+}
+
+func (disk packStorage) defaults() packStorage {
 	if disk.Commit == nil {
 		disk.Commit = (*sql.Tx).Commit
 	}
@@ -66,14 +82,18 @@ func (disk packStorage) packOne(db *packSession, p Paths, gid string) (*PackResu
 	if disk.Link == nil {
 		disk.Link = (*os.Root).Link
 	}
-	result, err := disk.packBook(db, p, gid)
-	if err != nil {
-		db.catalog = nil
-		if staleErr := recheckPack(db, p, gid); staleErr != nil {
-			return nil, fmt.Errorf("%w；更新待重打状态失败：%v", err, staleErr)
-		}
+	return disk
+}
+
+func (db *packSession) packFailed(p Paths, gid string, err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		err = errors.New("漫画不存在，请刷新整理库。")
 	}
-	return result, err
+	db.catalog = nil
+	if staleErr := recheckPack(db, p, gid); staleErr != nil {
+		return fmt.Errorf("%w；更新待重打状态失败：%v", err, staleErr)
+	}
+	return err
 }
 
 func recheckPack(db *packSession, p Paths, gid string) error {
@@ -99,14 +119,25 @@ func recheckPack(db *packSession, p Paths, gid string) error {
 	return tx.Commit()
 }
 
-func (disk packStorage) packBook(db *packSession, p Paths, gid string) (result *PackResult, err error) {
-	book, err := db.loadBook(db, p, gid)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, errors.New("漫画不存在，请刷新整理库。")
-	}
+// Only writeTemp runs on a worker. Planning, opening directories, publication,
+// recovery and cleanup all belong to the owner of the SQLite connection.
+type packJob struct {
+	publication
+	book         cbz.Book
+	requirePages bool
+	result       PackResult
+	done         chan error
+}
+
+func (disk packStorage) startPack(db *packSession, p Paths, book cbz.Book, parallel bool) (*packJob, error) {
+	job, err := disk.plan(db, p, book)
 	if err != nil {
 		return nil, err
 	}
+	return job, job.start(parallel)
+}
+
+func (disk packStorage) plan(db *packSession, p Paths, book cbz.Book) (*packJob, error) {
 	lib, err := db.checkPaths(db, p)
 	if err != nil {
 		return nil, err
@@ -114,7 +145,7 @@ func (disk packStorage) packBook(db *packSession, p Paths, gid string) (result *
 	if len(book.Candidates) == 0 {
 		return nil, fmt.Errorf("未分组（_unknown），请先整理到位")
 	}
-	root, err := archiveRoot(db, gid)
+	root, err := archiveRoot(db, book.GID)
 	if err != nil {
 		return nil, err
 	}
@@ -123,60 +154,93 @@ func (disk packStorage) packBook(db *packSession, p Paths, gid string) (result *
 		return nil, fmt.Errorf("名称冲突，保留旧件 %s：%w", book.PackedPath, err)
 	}
 	target, err := chooseArchive(lib, book, old)
-	rel, dest := target.rel, target.dest
 	if err != nil {
 		return nil, err
 	}
 	if old.info != nil && target.info != nil && !sameVersion(old.info, target.info) {
-		return nil, fmt.Errorf("同一作品存在两份 CBZ，保留两份文件，请核对路径冲突：%s、%s", old.rel, rel)
+		return nil, fmt.Errorf("同一作品存在两份 CBZ，保留两份文件，请核对路径冲突：%s、%s", old.rel, target.rel)
 	}
-	dir, err := openOutputDir(filepath.Dir(dest))
+	return &packJob{
+		publication:  publication{packStorage: disk.defaults(), old: old, target: target, originalRoot: root},
+		book:         book,
+		requirePages: book.PackedPath != "" && root != lib.Root() && old.info == nil && target.info == nil,
+		result:       PackResult{Path: target.rel, Skipped: []string{}},
+		done:         make(chan error, 1),
+	}, nil
+}
+
+func (j *packJob) start(parallel bool) error {
+	dir, err := openOutputDir(filepath.Dir(j.target.dest))
 	if err != nil {
-		return nil, err
+		return err
 	}
-	defer dir.Close()
 	tmp := ".ehv-" + rand.Text() + ".tmp"
 	f, err := dir.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
 	if err != nil {
-		return nil, err
+		dir.Close()
+		return err
 	}
-	defer f.Close()
-	result = &PackResult{Path: rel, Skipped: []string{}}
-	prior := old
+	j.dir, j.tmp = dir, tmp
+	run := func() { j.done <- j.writeTemp(f) }
+	if parallel {
+		go run()
+	} else {
+		run()
+	}
+	return nil
+}
+
+func (j *packJob) writeTemp(f *os.File) error {
+	prior := j.old
 	if prior.info == nil {
-		prior = target
+		prior = j.target
 	}
-	requirePages := book.PackedPath != "" && root != lib.Root() && prior.info == nil
-	err = writeArchive(f, book, prior, result, requirePages)
+	err := writeArchive(f, j.book, prior, &j.result, j.requirePages)
 	if err == nil {
-		err = disk.Sync(f)
+		err = j.Sync(f)
 	}
 	prepared, statErr := f.Stat()
 	closeErr := f.Close()
 	if statErr != nil {
-		return nil, fmt.Errorf("无法核对临时文件 %s：%w", tmp, statErr)
+		return fmt.Errorf("无法核对临时文件 %s：%w", j.tmp, statErr)
 	}
 	// Windows may set the final modification time only when the write handle closes.
-	if closed, err := dir.Lstat(tmp); err == nil && os.SameFile(prepared, closed) && closed.Size() == prepared.Size() {
+	if closed, err := j.dir.Lstat(j.tmp); err == nil && os.SameFile(prepared, closed) && closed.Size() == prepared.Size() {
 		prepared = closed
 	}
+	j.prepared = prepared
+	return errors.Join(err, closeErr)
+}
+
+func (j *packJob) close() error {
+	defer j.dir.Close()
+	if j.prepared != nil {
+		if err := removeVerified(j.dir, j.tmp, j.prepared); err != nil {
+			return fmt.Errorf("临时文件清理失败：%s（%v）", j.tmp, err)
+		}
+	}
+	return nil
+}
+
+func (j *packJob) finish(db *packSession, p Paths) (result *PackResult, err error) {
+	err = <-j.done
 	defer func() {
-		if issue := removeVerified(dir, tmp, prepared); issue != nil {
-			warning := fmt.Sprintf("临时文件清理失败：%s（%v）", tmp, issue)
+		if issue := j.close(); issue != nil {
 			if err != nil {
-				err = fmt.Errorf("%w；%s", err, warning)
+				err = fmt.Errorf("%w；%s", err, issue)
 			} else {
-				result.Skipped = append(result.Skipped, warning)
+				result.Skipped = append(result.Skipped, issue.Error())
 			}
 		}
 	}()
 	if err != nil {
 		return nil, err
 	}
-	if closeErr != nil {
-		return nil, closeErr
-	}
-
+	pub := &j.publication
+	book, gid, root := j.book, j.book.GID, j.originalRoot
+	dir, old, target := j.dir, j.old, j.target
+	rel, dest := target.rel, target.dest
+	result = &j.result
 	tx, err := db.Begin()
 	if err != nil {
 		return nil, err
@@ -186,7 +250,7 @@ func (disk packStorage) packBook(db *packSession, p Paths, gid string) (result *
 	if err != nil || !reflect.DeepEqual(book, current) {
 		return nil, fmt.Errorf("打包期间整理信息已变化，请重新打包")
 	}
-	lib, err = db.checkPaths(tx, p)
+	lib, err := db.checkPaths(tx, p)
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +266,6 @@ func (disk packStorage) packBook(db *packSession, p Paths, gid string) (result *
 			return nil, fmt.Errorf("打包期间旧 CBZ 已变化，请核对后重试")
 		}
 	}
-	pub := publication{packStorage: disk, dir: dir, old: old, target: target, tmp: tmp, prepared: prepared, originalRoot: root}
 	err = pub.publish()
 	if err == nil {
 		var update sql.Result
@@ -217,7 +280,7 @@ func (disk packStorage) packBook(db *packSession, p Paths, gid string) (result *
 		err = registerArchive(tx, gid, lib.Root())
 	}
 	if err == nil {
-		err = disk.Commit(tx)
+		err = j.Commit(tx)
 	}
 	if err != nil {
 		tx.Rollback()
