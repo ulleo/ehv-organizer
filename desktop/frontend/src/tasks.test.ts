@@ -5,7 +5,7 @@ import App from './App.vue'
 const api = vi.hoisted(() => ({
   resume: vi.fn(), currentPaths: vi.fn(), configure: vi.fn(), getDetail: vi.fn(), searchManga: vi.fn(),
   loadTree: vi.fn(), startBatchPack: vi.fn(), startPackAll: vi.fn(),
-  startScan: vi.fn(), taskProgress: vi.fn(), taskSeen: vi.fn(),
+  startScan: vi.fn(), startDeepScan: vi.fn(), taskProgress: vi.fn(), taskSeen: vi.fn(),
   getSeries: vi.fn(), saveManga: vi.fn(), packManga: vi.fn(), setTagManual: vi.fn(), setChapter: vi.fn(),
 }))
 vi.mock('./settings', () => api)
@@ -112,13 +112,14 @@ it('扫描中可筛选、搜索并打开详情，禁止写入和切库，完成�
   await app.get('[aria-label="四季章节"]').setValue('2-3')
   await click(app, '离线扫描')
   expect(app.get('header').text()).toContain('暂停写入')
+  expect(app.get('[aria-label="后台任务"]').text()).toContain('离线扫描')
   await click(app, '待整理')
   await app.get('[aria-label="搜索标题"]').setValue('建档')
   await app.get('form[role=search]').trigger('submit')
   await flushPromises()
   expect(api.searchManga).toHaveBeenLastCalledWith(1, '建档', 'pending')
   await click(app, manga.title)
-  for (const label of ['离线扫描', '补全标签', '全库打包', '设置', '只读打开', '自动整理', '打包入库', '刷新标签', '保存修改', '手动', '更新章节', '退出系列']) {
+  for (const label of ['离线扫描', '深度校验', '补全标签', '全库打包', '设置', '只读打开', '自动整理', '打包入库', '刷新标签', '保存修改', '手动', '更新章节', '退出系列']) {
     expect(button(app, label).element.matches(':disabled'), label).toBe(true)
   }
   await app.get('[aria-label="四季章节"]').trigger('keydown', { key: 'Enter' })
@@ -138,6 +139,69 @@ it('扫描中可筛选、搜索并打开详情，禁止写入和切库，完成�
   app.unmount()
 })
 
+it('深度校验需单独确认，校验中可浏览，结果区分扫描和待重打数，下次离线扫描仍直接启动', async () => {
+  HTMLDialogElement.prototype.showModal ??= function () { this.open = true }
+  HTMLDialogElement.prototype.close ??= function () { this.open = false }
+  const deep = { task_id: 'D', phase: 'deep_scanning' }
+  api.resume.mockResolvedValue(page)
+  api.getDetail.mockResolvedValue(manga)
+  api.searchManga.mockResolvedValue(page)
+  api.startDeepScan.mockResolvedValue('D')
+  api.startScan.mockResolvedValue('A')
+  api.taskProgress.mockResolvedValueOnce({ task_id: '' })
+    .mockResolvedValueOnce({ ...deep, status: 'running', current: 1, total: 3, message: '核对源目录和 CBZ' })
+    .mockResolvedValueOnce(completed)
+  api.taskSeen.mockResolvedValue(true)
+  const app = mount(App)
+  await flushPromises()
+  await click(app, '深度校验')
+  const dialog = app.get('dialog[open]')
+  for (const text of ['离线扫描', '逐页校验', 'CRC', '耗时较长', '待重打', '不会修改']) {
+    expect(dialog.text()).toContain(text)
+  }
+  await click(app, '取消')
+  expect(app.find('dialog[open]').exists()).toBe(false)
+  expect(api.startDeepScan).not.toHaveBeenCalled()
+  await click(app, '深度校验')
+  await click(app, '开始校验')
+  expect(app.find('dialog[open]').exists()).toBe(false)
+  expect(api.startDeepScan).toHaveBeenCalledTimes(1)
+  expect(api.startScan).not.toHaveBeenCalled()
+  const bar = app.get('[aria-label="后台任务"]')
+  expect(bar.text()).toContain('深度校验')
+  expect(bar.text()).toContain('1 / 3')
+  await click(app, manga.title)
+  expect(app.get('aside h2').text()).toBe(manga.title)
+  for (const label of ['离线扫描', '深度校验', '保存修改', '只读打开']) {
+    expect(button(app, label).element.matches(':disabled'), label).toBe(true)
+  }
+  push({ ...deep, status: 'completed', result: {
+    ...completed.result, total: 0, new: 0, updated: 0, verified: 2, stale_packed: 1, warnings: ['ehv:1 图片损坏'],
+  } })
+  await flushPromises()
+  expect(bar.text()).toContain('深度校验完成 · CBZ 校验通过 2 本 · 扫描 0 本')
+  expect(bar.text()).toContain('待重打 1')
+  expect(bar.get('details').text()).toContain('ehv:1 图片损坏')
+  await click(app, '离线扫描')
+  expect(api.startScan).toHaveBeenCalledTimes(1)
+  expect(api.startDeepScan).toHaveBeenCalledTimes(1)
+  const summary = app.get('[aria-label="后台任务"]').text()
+  expect(summary).toContain('扫描 2 本')
+  expect(summary).not.toContain('CBZ 校验通过')
+  app.unmount()
+})
+
+it('重开窗口恢复深度校验结果，未通过任何 CBZ 时仍显示零本', async () => {
+  api.resume.mockResolvedValue(page)
+  api.taskProgress.mockResolvedValue({ ...completed, phase: 'deep_scanning' })
+  api.taskSeen.mockResolvedValue(true)
+  api.searchManga.mockResolvedValue(page)
+  const app = mount(App)
+  await flushPromises()
+  expect(app.get('[aria-label="后台任务"]').text()).toContain('深度校验完成 · CBZ 校验通过 0 本')
+  app.unmount()
+})
+
 it('重开后等待任务进度时可浏览，确认没有运行中任务后恢复写入', async () => {
   let finish!: (progress: { task_id: string }) => void
   api.resume.mockResolvedValue(page)
@@ -146,7 +210,7 @@ it('重开后等待任务进度时可浏览，确认没有运行中任务后恢�
   const app = mount(App)
   await flushPromises()
   await click(app, manga.title)
-  for (const label of ['打包入库', '离线扫描', '只读打开', '设置']) {
+  for (const label of ['打包入库', '离线扫描', '深度校验', '只读打开', '设置']) {
     expect(button(app, label).element.matches(':disabled'), label).toBe(true)
   }
   finish({ task_id: '' })
@@ -281,7 +345,7 @@ it.each([true, false])('单本打包中搜索并查看另一本，保持禁写�
   await flushPromises()
   await click(app, second.title)
   await app.get('[aria-label="备注"]').setValue('第二本草稿')
-  for (const label of ['打包入库', '保存修改', '离线扫描', '全库打包', '设置', '只读打开']) {
+  for (const label of ['打包入库', '保存修改', '离线扫描', '深度校验', '全库打包', '设置', '只读打开']) {
     expect(button(app, label).element.matches(':disabled'), label).toBe(true)
   }
   await click(app, '打包入库')

@@ -35,7 +35,7 @@ func buildID() string {
 var actions = strings.Fields(`
 	Open Search Detail VisitGallery Tree TagNamespaces SearchTags SetTagManual SaveManga
 	Pack Organize MoveToTag MoveManga StartOrganize StartFetchTags StartBatchPack
-	StartPackAll StartScan TaskProgress TaskSeen CreateSeries ListSeries AddSeriesMembers
+	StartPackAll StartScan StartDeepScan TaskProgress TaskSeen CreateSeries ListSeries AddSeriesMembers
 	Series UpdateSeries RemoveSeriesMember DeleteSeries ReorderSeries DetectSeries
 	ApplyDetectedSeries Resume Settings SyncTags Configure.create Configure.import
 	Configure.open Configure.save Preview Select Reveal RevealLogs RevealPacked
@@ -105,13 +105,17 @@ func (s *Service) observeTask(phase string, report tasks.Report, run func(tasks.
 	case r.Failed > 0 || r.SourceConflicts > 0 || len(r.Errors) > 0:
 		outcome = "partial"
 	}
-	l.record("task_end", map[string]any{
+	end := map[string]any{
 		"task": p.ID, "phase": phase, "outcome": outcome, "elapsed_ms": time.Since(start).Milliseconds(),
 		"total": r.Total, "success": r.Success, "failed": r.Failed, "skipped": r.Skipped,
 		"new": r.New, "updated": r.Updated, "removed": r.Removed, "fetched": r.Fetched,
 		"stale": r.StalePacked, "restored": r.RestoredPacked, "conflicts": r.SourceConflicts,
 		"errors": len(r.Errors), "warnings": len(r.Warnings),
-	})
+	}
+	if phase == string(quickScan) || phase == string(deepScan) {
+		end["verified"] = r.Verified
+	}
+	l.record("task_end", end)
 	return r, err
 }
 

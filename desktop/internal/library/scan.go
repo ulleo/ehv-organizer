@@ -13,8 +13,25 @@ import (
 	"github.com/ulleo/ehv-organizer/desktop/internal/tasks"
 )
 
+type scanMode string
+
+const (
+	quickScan scanMode = "scanning"
+	deepScan  scanMode = "deep_scanning"
+)
+
 func (s *Service) StartScan() (string, error) {
-	return s.startTask("scanning", s.scan)
+	return s.startScan(quickScan)
+}
+
+func (s *Service) StartDeepScan() (string, error) {
+	return s.startScan(deepScan)
+}
+
+func (s *Service) startScan(mode scanMode) (string, error) {
+	return s.startTask(string(mode), func(db *sql.DB, p Paths, report tasks.Report) (tasks.Result, error) {
+		return s.scan(db, p, report, mode)
+	})
 }
 
 var galleryPrefix = regexp.MustCompile(`^(\p{Nd}+)-`)
@@ -97,7 +114,7 @@ func skipConflicts(folders []scanFolder, result *tasks.Result) ([]scanFolder, ma
 	return unique, conflicts
 }
 
-func (s *Service) scan(db *sql.DB, p Paths, report tasks.Report) (tasks.Result, error) {
+func (s *Service) scan(db *sql.DB, p Paths, report tasks.Report, mode scanMode) (tasks.Result, error) {
 	var result tasks.Result
 	report(0, 0, "正在读取下载源和导出库")
 	folders, err := s.scanFolders(p, &result)
@@ -160,7 +177,7 @@ func (s *Service) scan(db *sql.DB, p Paths, report tasks.Report) (tasks.Result, 
 	if missing > 0 && data != nil {
 		result.Warnings = append(result.Warnings, fmt.Sprintf("%d 本漫画不在 EhViewer 导出库中，仅从文件夹名建档。", missing))
 	}
-	if err := reconcile(tx, p, available, conflicts, report, &result); err != nil {
+	if err := reconcile(tx, p, available, conflicts, mode, report, &result); err != nil {
 		return result, err
 	}
 	if err := tx.Commit(); err != nil {

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { dialogs, enableActionLogging, service } from './bridge'
 import { openLibrary, saveManga, searchManga } from './library'
 import { configure, selectPath, syncTags, type Setup } from './settings'
-import { taskProgress } from './taskApi'
+import { startDeepScan, startScan, taskProgress } from './taskApi'
 import { updateSeries } from './series'
 import LibraryBrowser from './LibraryBrowser.vue'
 
@@ -44,6 +44,12 @@ it('只记录方法、结果和耗时，不传搜索词、返回内容、路径�
     ['Search', 'ok', 7], ['Configure.create', 'ok', 0], ['Configure.import', 'ok', 0],
     ['Configure.open', 'ok', 0], ['Configure.save', 'ok', 0],
   ])
+})
+
+it('离线扫描和深度校验分别调用对应的无参数任务入口', async () => {
+  await startScan()
+  await startDeepScan()
+  expect(invoke.mock.calls).toEqual([[service + '.StartScan'], [service + '.StartDeepScan']])
 })
 
 it('区分主动取消、部分成功和轮询故障，略过成功的轮询', async () => {

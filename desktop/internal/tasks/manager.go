@@ -19,6 +19,7 @@ type Result struct {
 	Removed         int      `json:"removed"`
 	StalePacked     int      `json:"stale_packed"`
 	RestoredPacked  int      `json:"restored_packed"`
+	Verified        int      `json:"verified,omitempty"` // CBZs that passed full verification, including books without a download.
 	SourceConflicts int      `json:"source_conflicts,omitempty"`
 	Errors          []string `json:"errors"`
 	Warnings        []string `json:"warnings"`

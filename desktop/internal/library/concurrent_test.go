@@ -19,7 +19,7 @@ func TestBrowseDuringTask(t *testing.T) {
 	for _, test := range []struct {
 		phase string
 		wal   bool
-	}{{"scanning", false}, {"packing", false}, {"packing", true}} {
+	}{{"scanning", false}, {"deep_scanning", false}, {"packing", false}, {"packing", true}} {
 		name := test.phase
 		if test.wal {
 			name += "_WAL"
@@ -54,7 +54,7 @@ func TestBrowseDuringTask(t *testing.T) {
 				}
 				checkNoSidecars(t, path)
 			}
-			if test.phase == "scanning" {
+			if test.phase != "packing" {
 				if err := os.Mkdir(filepath.Join(download, "0-New"), 0700); err != nil {
 					t.Fatal(err)
 				}
@@ -72,12 +72,12 @@ func TestBrowseDuringTask(t *testing.T) {
 						paused = true
 					}
 				}
-				if test.phase == "scanning" {
+				if test.phase != "packing" {
 					// Exercise cache pressure without creating thousands of books.
 					if _, err := db.Exec("PRAGMA cache_size=1"); err != nil {
 						return tasks.Result{}, err
 					}
-					return s.scan(db, p, pause)
+					return s.scan(db, p, pause, scanMode(test.phase))
 				}
 				return packBatch(db, p, pause, []string{"ehv:1", "ehv:2"})
 			})
@@ -125,7 +125,7 @@ func TestBrowseDuringTask(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if test.phase == "scanning" {
+			if test.phase != "packing" {
 				if p.Result.New != 1 || p.Result.Updated != 2 || page.Stats.Total != 3 || page.Stats.Pending != 1 {
 					t.Fatal(p.Result, page.Stats)
 				}
@@ -164,13 +164,14 @@ func checkPausedTask(s *Service, id, phase string, other Setup) error {
 	_, save := s.SaveManga("ehv:1", MangaEdit{Notes: new("禁止写入")})
 	_, pack := s.Pack("ehv:2")
 	_, scan := s.StartScan()
+	_, deep := s.StartDeepScan()
 	_, configure := s.Configure(other)
 	_, open := s.Open()
 	resumed, err := s.Resume()
 	if err != nil || resumed == nil || !resumed.Writable || resumed.Stats != page.Stats {
 		return fmt.Errorf("重新打开窗口未恢复运行中的工作库 %+v %v", resumed, err)
 	}
-	for action, err := range map[string]error{"save": save, "pack": pack, "scan": scan, "configure": configure, "open": open} {
+	for action, err := range map[string]error{"save": save, "pack": pack, "scan": scan, "deep scan": deep, "configure": configure, "open": open} {
 		if !errors.Is(err, errRunning) {
 			return fmt.Errorf("任务期间未拒绝 %s %v", action, err)
 		}

@@ -156,8 +156,26 @@ func TestPackRebuildBadCRC(t *testing.T) {
 				t.Fatal(err)
 			}
 			editPack(t, s, "UPDATE manga SET status='packed'")
-			if got := scan(t, s); got.Status != "completed" || got.Result.StalePacked != 1 || !strings.Contains(strings.Join(got.Result.Warnings, " "), "CRC") {
-				t.Errorf("复扫未识别 %s 损坏的 CRC=%d %v", name, invalid, got.Result)
+			quick := scan(t, s)
+			if quick.Status != "completed" || quick.Result == nil {
+				t.Fatal(quick)
+			}
+			if name == "1.jpg" {
+				if quick.Result.StalePacked != 0 || strings.Contains(strings.Join(quick.Result.Warnings, " "), "CRC") {
+					t.Fatalf("离线扫描不应逐页读取已入库的 CBZ：%+v", quick.Result)
+				}
+			} else if quick.Result.StalePacked != 1 || !strings.Contains(strings.Join(quick.Result.Warnings, " "), "CRC") {
+				t.Fatalf("离线扫描未识别 ComicInfo 损坏：%+v", quick.Result)
+			}
+			editPack(t, s, "UPDATE manga SET status='packed'")
+			if got := runScan(t, s, "deep_scanning", s.StartDeepScan); got.Status != "completed" || got.Result.StalePacked != 1 || !strings.Contains(strings.Join(got.Result.Warnings, " "), "CRC") {
+				t.Fatalf("深度校验未识别 %s 损坏的 CRC=%d %v", name, invalid, got.Result)
+			}
+			if got := scan(t, s); got.Status != "completed" || got.Result.RestoredPacked != 0 {
+				t.Fatalf("离线扫描误恢复已知损坏的包：%+v", got)
+			}
+			if d, err := s.Detail("ehv:42"); err != nil || d.Status != "organized" || d.PackedPath != ordinary {
+				t.Fatalf("未保留损坏包的待重打状态：%+v %v", d, err)
 			}
 			editPack(t, s, "UPDATE manga SET status='packed'")
 			id, err := s.StartPackAll()

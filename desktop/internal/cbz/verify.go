@@ -14,9 +14,19 @@ import (
 	"github.com/ulleo/ehv-organizer/desktop/internal/safepath"
 )
 
-// Verify reports why a record cannot be marked packed. The caller retains
-// the recorded path when changing status so a missing source can be rebuilt.
+// Verify includes every page's CRC. Use this before granting packed status,
+// transferring ownership or skipping a pack.
 func (l *Library) Verify(b Book) error {
+	return l.verify(b, true)
+}
+
+// VerifyMetadata checks the path, ZIP directory and ComicInfo (including its
+// CRC), without opening the page entries of an already packed book.
+func (l *Library) VerifyMetadata(b Book) error {
+	return l.verify(b, false)
+}
+
+func (l *Library) verify(b Book, checkPages bool) error {
 	missing := errors.New("CBZ 不存在")
 	if b.PackedPath == "" {
 		return missing
@@ -67,6 +77,9 @@ func (l *Library) Verify(b Book) error {
 	}
 	if !bytes.Equal(data.Bytes(), b.ComicInfo) {
 		return errors.New("ComicInfo 与当前数据库不一致")
+	}
+	if !checkPages {
+		return nil
 	}
 	for _, entry := range z.File {
 		if entry != metadata && entry.Mode().IsRegular() {
