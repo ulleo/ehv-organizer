@@ -4,6 +4,12 @@ import { createSinglePack, useTasks } from './tasks'
 
 const keys = ['is_special', 'title', 'title_japanese', 'final_title', 'sub_title', 'category', 'language', 'notes', 'status'] as const
 
+export function tagLabel(tag: Pick<TagSuggestion, 'display_name' | 'name'>) {
+  // Use translation text without requesting remote Markdown icons.
+  const label = tag.display_name?.replace(/!\[[^\]]*\]\([^)]*\)/g, '').trim()
+  return label && label !== tag.name ? `${label} (${tag.name})` : tag.name
+}
+
 interface Submission {
   original: Detail
   patch: MangaEdit

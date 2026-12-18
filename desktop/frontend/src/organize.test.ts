@@ -79,6 +79,7 @@ test('多个候选可取消选择，标签失效后原分组不变，重试成�
     }
   })
   await click(view, '夏')
+  expect(view.get('aside fieldset').text()).toContain('多个候选分组')
   await click(view, '按标签移动')
   expect(view.get('aside fieldset').text()).not.toContain('other')
   await click(view, '取消')

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { useLibraryViews } from './editor'
+import { tagLabel, useLibraryViews } from './editor'
 import { loadTree, organize, moveToFolder, moveToTag, type Detail, type Tag } from './library'
 
 const props = defineProps<{ item: Detail; saving: boolean }>()
@@ -14,10 +14,6 @@ const folders = ref<string[]>([])
 const target = ref('')
 const names: Record<string, string> = { artist: '作者', group: '社团', cosplayer: '角色扮演者' }
 const authors = computed(() => props.item.tags.filter(t => Object.hasOwn(names, t.namespace)))
-
-function label(tag: Tag) {
-  return tag.display_name && tag.display_name !== tag.name ? `${tag.display_name} (${tag.name})` : tag.name
-}
 
 function choose(next?: 'tag') {
   error.value = message.value = ''
@@ -64,6 +60,7 @@ async function submit(tag?: Tag) {
   <fieldset class="mt-4 min-w-0 rounded-lg bg-slate-50 p-3" :disabled="busy || saving || !canWrite">
     <p v-if="item.target_folder && item.target_folder !== '_unknown'">目标分组 · {{ item.target_folder }}</p>
     <p v-else class="text-amber-800">未分组，无法入库</p>
+    <p v-if="authors.length > 1" class="mt-1 text-xs leading-5 text-amber-800">有多个候选分组，可用「按标签移动」选择。</p>
     <div v-if="!mode" class="mt-2 flex flex-wrap items-center gap-2">
       <button class="secondary" title="按已保存的标题和标签整理" @click="submit()">自动整理</button>
       <button v-if="authors.length" class="secondary" @click="choose('tag')">按标签移动</button>
@@ -78,7 +75,7 @@ async function submit(tag?: Tag) {
         <button class="primary" :disabled="!target" @click="submit()">确认移动</button>
       </template>
       <button v-for="tag in authors" v-else :key="tag.id" class="secondary" @click="submit(tag)">
-        {{ names[tag.namespace] }} · {{ label(tag) }}
+        {{ names[tag.namespace] }} · {{ tagLabel(tag) }}
       </button>
       <button class="text-slate-600" @click="choose()">取消</button>
     </div>

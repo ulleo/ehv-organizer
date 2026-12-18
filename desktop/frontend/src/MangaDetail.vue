@@ -5,6 +5,7 @@ import { reveal, revealPacked } from './settings'
 import { visitGallery } from './library'
 import { useLibraryViews } from './editor'
 import SeriesMembership from './SeriesMembership.vue'
+import TagGroups from './TagGroups.vue'
 import TagEditor from './TagEditor.vue'
 import OrganizeManga from './OrganizeManga.vue'
 import PackButton from './PackButton.vue'
@@ -95,9 +96,10 @@ onMounted(load)
         <span v-if="item.is_special" class="rounded-md bg-violet-50 px-2 py-1 text-violet-800">特典</span>
         <span class="text-slate-600">{{ [item.category, item.language].filter(Boolean).join(' · ') }}</span>
       </div>
+      <TagGroups :session="session" primary />
       <div v-if="!item.source_exists || !item.has_token" class="mt-4 rounded-lg bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-900">
         <p v-if="!item.source_exists">源目录不存在或无法访问</p>
-        <p v-if="!item.has_token">缺少 EhViewer 元数据</p>
+        <p v-if="!item.has_token">缺少 EhViewer 元数据。请在设置中选择含本书下载记录的导出库，再离线扫描。</p>
       </div>
       <OrganizeManga v-if="writable" :item="item" :saving="saving" />
       <div v-if="writable" class="mt-4 grid grid-cols-2 gap-x-3 gap-y-2 text-xs text-slate-600">
@@ -114,7 +116,7 @@ onMounted(load)
           <textarea v-model="form.notes" aria-label="备注" rows="2" class="field"></textarea>
         </label>
       </div>
-      <dl>
+      <dl class="metadata">
         <template v-if="!writable">
         <dt>原标题</dt><dd>{{ item.title }}</dd>
         <template v-if="item.title_japanese"><dt>日文标题</dt><dd>{{ item.title_japanese }}</dd></template>
@@ -130,24 +132,17 @@ onMounted(load)
           </template>
           <label v-if="writable && item.series.length" class="mt-2 flex items-center gap-2">
             <input v-model="form.is_special" type="checkbox" aria-label="标记为特典" class="accent-teal-700">
-            标记为特典
+            标记为特典（SP）
           </label>
           <span v-if="!item.series.length">未加入系列</span>
         </dd>
         <template v-if="!writable">
-        <dt>标签</dt>
-        <dd class="flex flex-wrap gap-1.5">
-          <span v-for="tag in item.tags" :key="tag.id" class="rounded-md bg-slate-100 px-2 py-1 text-xs">
-            {{ tag.namespace }}:{{ tag.name }} <span v-if="tag.display_name">{{ tag.display_name }}</span>
-            <span v-if="tag.origin === 'manual'" class="ml-1 text-amber-800">手动</span>
-          </span>
-          <span v-if="!item.tags.length">暂无标签</span>
-        </dd>
         <dt>备注</dt><dd class="whitespace-pre-wrap">{{ item.notes || '暂无备注' }}</dd>
         </template>
       </dl>
+      <TagGroups :session="session" />
       <TagEditor v-if="writable" :session="session" />
-      <dl class="border-t border-slate-100 pt-4">
+      <dl class="metadata border-t border-slate-100 pt-4">
         <dt>源目录</dt>
         <dd class="select-text">{{ item.source_path || '未记录' }}</dd>
         <template v-if="!writable"><dt>目标分组</dt><dd>{{ item.target_folder && item.target_folder !== '_unknown' ? item.target_folder : '未分组' }}</dd></template>
@@ -199,13 +194,13 @@ aside { container-type: inline-size; }
   font-size: 0.875rem;
   outline-color: var(--color-teal-700);
 }
-dl {
+.metadata {
   margin-top: 1rem;
   display: grid;
   grid-template-columns: 4rem minmax(0, 1fr);
   gap: 0.65rem;
 }
-dt {
+.metadata dt {
   color: var(--color-slate-500);
 }
 </style>
