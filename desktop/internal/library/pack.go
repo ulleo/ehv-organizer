@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ulleo/ehv-organizer/desktop/internal/cbz"
+	"github.com/ulleo/ehv-organizer/desktop/internal/tasks"
 )
 
 type PackResult struct {
@@ -42,9 +43,10 @@ func PackOne(db *sql.DB, p Paths, gid string) (*PackResult, error) {
 }
 
 type packStorage struct {
-	Sync   func(*os.File) error
-	Link   func(*os.Root, string, string) error
-	Commit func(*sql.Tx) error
+	Progress func(tasks.PackProgress)
+	Sync     func(*os.File) error
+	Link     func(*os.Root, string, string) error
+	Commit   func(*sql.Tx) error
 }
 
 func (disk packStorage) PackOne(db *sql.DB, p Paths, gid string) (*PackResult, error) {
@@ -132,6 +134,7 @@ type packJob struct {
 	requirePages bool
 	result       PackResult
 	file         *os.File
+	meter        *archiveMeter
 	tempErr      error
 	writeTime    time.Duration
 	syncTime     time.Duration
@@ -201,16 +204,22 @@ func (j *packJob) writeTemp(buffer *bufio.Writer) {
 	j.stage = "write"
 	started := time.Now()
 	var out io.Writer = j.file
+	if j.meter != nil {
+		out = j.meter
+	}
 	if buffer != nil {
-		buffer.Reset(j.file)
+		buffer.Reset(out)
 		out = buffer
 	}
-	err := writeArchive(out, j.book, prior, &j.result, j.requirePages)
+	err := writeArchive(out, j.book, prior, &j.result, j.requirePages, j.meter)
 	if err == nil && buffer != nil {
 		err = buffer.Flush()
 	}
 	j.writeTime = time.Since(started)
 	j.tempErr = err
+	if j.meter != nil {
+		j.meter.tracker.advance(0, 1-j.meter.share, true)
+	}
 }
 
 func (j *packJob) stageTemp() {
@@ -226,6 +235,9 @@ func (j *packJob) stageTemp() {
 
 // Always close even a failed write, keeping the identity needed for safe cleanup.
 func (j *packJob) syncTemp() {
+	if j.meter != nil {
+		defer j.meter.tracker.synced()
+	}
 	f := j.file
 	if j.tempErr == nil {
 		started := time.Now()
