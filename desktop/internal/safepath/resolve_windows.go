@@ -9,6 +9,11 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// ReadEntries keeps the standard library's directory-only open on Windows.
+func ReadEntries(path string) ([]os.DirEntry, error) {
+	return os.ReadDir(path)
+}
+
 // A junction can survive EvalSymlinks at the last component, or make it
 // report ENOTDIR in the middle. Use the same physical location before and
 // after creating a file below that junction.

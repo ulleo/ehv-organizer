@@ -87,9 +87,7 @@ func (c *Catalog) Check(root string, sources ...string) (*Library, error) {
 			return nil, errors.New("书库必须与下载源及导出库分开，不能相同或互相包含。")
 		}
 	}
-	for dir, entries := range c.folders {
-		l.indexFolder(dir, entries)
-	}
+	l.indexFolders(c.folders)
 	return l, nil
 }
 

@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/ulleo/ehv-organizer/desktop/internal/cbz"
 	"github.com/ulleo/ehv-organizer/desktop/internal/tasks"
 )
 
@@ -42,6 +41,9 @@ func (s *Service) StartBatchPack(gids []string) (string, error) {
 	})
 }
 
+// Avoid scanning all tags for short selections.
+const preloadTagsAt = 64
+
 func packBatch(pool *sql.DB, p Paths, report tasks.Report, gids []string) (tasks.Result, error) {
 	r := tasks.Result{Total: len(gids)}
 	if p.Kavita == "" {
@@ -53,15 +55,17 @@ func packBatch(pool *sql.DB, p Paths, report tasks.Report, gids []string) (tasks
 	}
 	defer conn.Close()
 	db := &packSession{Conn: conn}
-	var lib *cbz.Library
+	if len(gids) >= preloadTagsAt {
+		db.preloadTags(p.Download)
+	}
 	for i, gid := range gids {
 		report(i+1, r.Total, "正在打包 · "+gid)
-		book, err := cbz.Load(db, gid)
+		book, err := db.loadBook(db, p, gid)
 		if err == nil && book.Status == "packed" {
-			if lib == nil {
-				lib, err = db.checkPaths(db, p)
+			if db.verified == nil {
+				db.verified, err = db.checkPaths(db, p)
 			}
-			if err == nil && lib.Verify(book) == nil {
+			if err == nil && db.verified.Verify(book) == nil {
 				r.Skipped++
 				continue
 			}
@@ -71,7 +75,7 @@ func packBatch(pool *sql.DB, p Paths, report tasks.Report, gids []string) (tasks
 		}
 		// Even a failed repair can change reservations. Only share a snapshot
 		// across consecutive read-only checks, and let PackOne recheck each write.
-		lib = nil
+		db.verified = nil
 		result, err := (packStorage{}).packOne(db, p, gid)
 		if err != nil {
 			r.Failed++

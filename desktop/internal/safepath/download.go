@@ -3,6 +3,8 @@ package safepath
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 )
 
 // GalleryLinks must run at each write boundary. Ordinary immediate children
@@ -11,15 +13,23 @@ func GalleryLinks(download string) ([]string, error) {
 	if download == "" {
 		return nil, nil
 	}
-	entries, err := os.ReadDir(download)
+	entries, err := ReadEntries(download)
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	var links []string
+	// Preserve the order of link errors without sorting ordinary galleries.
+	aliases := entries[:0]
 	for _, entry := range entries {
+		if entry.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			aliases = append(aliases, entry)
+		}
+	}
+	slices.SortFunc(aliases, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	var links []string
+	for _, entry := range aliases {
 		switch {
 		case entry.Type()&os.ModeSymlink != 0:
 			links = append(links, filepath.Join(download, entry.Name()))

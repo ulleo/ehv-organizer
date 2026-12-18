@@ -1,6 +1,7 @@
 package cbz_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -140,4 +141,51 @@ func TestCatalogRechecksFileLinksAndReleasesOnlyMovedOwner(t *testing.T) {
 	catalog.Reserve("ehv:102", "other.cbz", "folder/book.cbz")
 	checkOwner("book.cbz", false)
 	checkOwner("folder/book.cbz", true)
+}
+
+func TestCatalogRechecksSparseFoldersAndMissingDescendants(t *testing.T) {
+	root := t.TempDir()
+	catalog, err := cbz.ReadCatalog(fixture(t), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 32 {
+		dir := fmt.Sprintf("Author%d", i)
+		if err := os.Mkdir(filepath.Join(root, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+		catalog.Reserve(dir, "", dir+`\Book.cbz`)
+	}
+	catalog.Reserve("series", "", "Author0/Series/1.cbz")
+	check := func(name string, blocked bool) {
+		t.Helper()
+		lib, err := catalog.Check(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = lib.Resolve("other", name)
+		if (err != nil) != blocked || err != nil && !strings.Contains(err.Error(), "占用") {
+			t.Fatalf("%s 应被预占=%v，实际错误 %v", name, blocked, err)
+		}
+	}
+	check("Author0/Series/1.cbz", true)
+	check("Moved/Series/1.cbz", false)
+	check("Author1/Book.cbz", true)
+	dest := filepath.Join(root, "Different.cbz")
+	if err := os.WriteFile(dest, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dest, filepath.Join(root, "Author1", "Book.cbz")); err != nil {
+		t.Skip(err)
+	}
+	check("Different.cbz", true)
+	author, moved := filepath.Join(root, "Author0"), filepath.Join(root, "Moved")
+	if err := os.Rename(author, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, author); err != nil {
+		t.Fatal(err)
+	}
+	check("Moved/Book.cbz", true)
+	check("Moved/Series/1.cbz", true)
 }
