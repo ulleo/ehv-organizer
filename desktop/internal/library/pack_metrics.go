@@ -31,14 +31,12 @@ type packStats struct {
 	write, sync, publish, wait, slowest time.Duration
 }
 
-// Only the owner reads job timings, after receiving done. Count discarded
+// Only the owner reads job timings, after the group has closed. Count discarded
 // speculative work too, but only successful outputs contribute pages and bytes.
 func (s *packStats) addWork(index int, j *packJob) {
 	s.write += j.writeTime
 	s.sync += j.syncTime
 	s.publish += j.publishTime
-	s.wait += j.waitTime
-	// Waiting for a worker overlaps its write and sync.
 	if work := j.writeTime + j.syncTime + j.publishTime; work > s.slowest {
 		s.slowest = work
 		s.SlowestIndex = index

@@ -1,11 +1,13 @@
 package library
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -61,10 +63,12 @@ func (disk packStorage) packOne(db *packSession, p Paths, gid string) (*PackResu
 	book, err := db.loadBook(db, p, gid)
 	var job *packJob
 	if err == nil {
-		job, err = disk.startPack(db, p, book, false)
+		job, err = disk.startPack(db, p, book)
 	}
 	var result *PackResult
 	if err == nil {
+		job.writeTemp(nil)
+		job.syncTemp()
 		result, err = job.finish(db, p)
 	}
 	if err != nil {
@@ -120,27 +124,27 @@ func recheckPack(db *packSession, p Paths, gid string) error {
 	return tx.Commit()
 }
 
-// Only writeTemp runs on a worker. Planning, opening directories, publication,
-// recovery and cleanup all belong to the owner of the SQLite connection.
+// Workers only write, sync and close temporary files. Planning, publication,
+// recovery and cleanup belong to the owner of the SQLite connection.
 type packJob struct {
 	publication
 	book         cbz.Book
 	requirePages bool
 	result       PackResult
-	done         chan error
+	file         *os.File
+	tempErr      error
 	writeTime    time.Duration
 	syncTime     time.Duration
-	waitTime     time.Duration
 	publishTime  time.Duration
 	stage        string
 }
 
-func (disk packStorage) startPack(db *packSession, p Paths, book cbz.Book, parallel bool) (*packJob, error) {
+func (disk packStorage) startPack(db *packSession, p Paths, book cbz.Book) (*packJob, error) {
 	job, err := disk.plan(db, p, book)
 	if err != nil {
 		return nil, err
 	}
-	return job, job.start(parallel)
+	return job, job.openTemp()
 }
 
 func (disk packStorage) plan(db *packSession, p Paths, book cbz.Book) (*packJob, error) {
@@ -171,11 +175,10 @@ func (disk packStorage) plan(db *packSession, p Paths, book cbz.Book) (*packJob,
 		book:         book,
 		requirePages: book.PackedPath != "" && root != lib.Root() && old.info == nil && target.info == nil,
 		result:       PackResult{Path: target.rel, Skipped: []string{}},
-		done:         make(chan error, 1),
 	}, nil
 }
 
-func (j *packJob) start(parallel bool) error {
+func (j *packJob) openTemp() error {
 	dir, err := openOutputDir(filepath.Dir(j.target.dest))
 	if err != nil {
 		return err
@@ -186,44 +189,65 @@ func (j *packJob) start(parallel bool) error {
 		dir.Close()
 		return err
 	}
-	j.dir, j.tmp = dir, tmp
-	run := func() { j.done <- j.writeTemp(f) }
-	if parallel {
-		go run()
-	} else {
-		run()
-	}
+	j.dir, j.tmp, j.file = dir, tmp, f
 	return nil
 }
 
-func (j *packJob) writeTemp(f *os.File) error {
+func (j *packJob) writeTemp(buffer *bufio.Writer) {
 	prior := j.old
 	if prior.info == nil {
 		prior = j.target
 	}
 	j.stage = "write"
 	started := time.Now()
-	err := writeArchive(f, j.book, prior, &j.result, j.requirePages)
+	var out io.Writer = j.file
+	if buffer != nil {
+		buffer.Reset(j.file)
+		out = buffer
+	}
+	err := writeArchive(out, j.book, prior, &j.result, j.requirePages)
+	if err == nil && buffer != nil {
+		err = buffer.Flush()
+	}
 	j.writeTime = time.Since(started)
-	if err == nil {
-		started = time.Now()
-		err = j.Sync(f)
-		j.syncTime = time.Since(started)
-		if err != nil {
+	j.tempErr = err
+}
+
+func (j *packJob) stageTemp() {
+	if j.tempErr == nil {
+		start := time.Now()
+		j.tempErr = stageFileData(j.file)
+		j.syncTime = time.Since(start)
+		if j.tempErr != nil {
+			j.stage = "sync"
+		}
+	}
+}
+
+// Always close even a failed write, keeping the identity needed for safe cleanup.
+func (j *packJob) syncTemp() {
+	f := j.file
+	if j.tempErr == nil {
+		started := time.Now()
+		j.tempErr = j.Sync(f)
+		j.syncTime += time.Since(started)
+		if j.tempErr != nil {
 			j.stage = "sync"
 		}
 	}
 	prepared, statErr := f.Stat()
 	closeErr := f.Close()
+	j.file = nil
+	j.tempErr = errors.Join(j.tempErr, closeErr)
 	if statErr != nil {
-		return fmt.Errorf("无法核对临时文件 %s：%w", j.tmp, statErr)
+		j.tempErr = errors.Join(j.tempErr, fmt.Errorf("无法核对临时文件 %s：%w", j.tmp, statErr))
+		return
 	}
 	// Windows may set the final modification time only when the write handle closes.
 	if closed, err := j.dir.Lstat(j.tmp); err == nil && os.SameFile(prepared, closed) && closed.Size() == prepared.Size() {
 		prepared = closed
 	}
 	j.prepared = prepared
-	return errors.Join(err, closeErr)
 }
 
 func (j *packJob) close() error {
@@ -236,15 +260,8 @@ func (j *packJob) close() error {
 	return nil
 }
 
-func (j *packJob) waitTemp() error {
-	started := time.Now()
-	err := <-j.done
-	j.waitTime = time.Since(started)
-	return err
-}
-
 func (j *packJob) finish(db *packSession, p Paths) (result *PackResult, err error) {
-	err = j.waitTemp()
+	err = j.tempErr
 	if err == nil {
 		j.stage = "publish"
 		started := time.Now()

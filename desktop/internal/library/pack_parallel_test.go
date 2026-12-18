@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-func TestBatchStagesTwoAndPublishesInOrder(t *testing.T) {
+func TestBatchSyncsTogetherAndPublishesInOrder(t *testing.T) {
 	for _, status := range []string{"organized", "packed"} {
 		t.Run(status, func(t *testing.T) {
 			s := benchmarkLibrary(t, sampleBooks(t, 3), 3)
@@ -32,7 +32,7 @@ func TestBatchStagesTwoAndPublishesInOrder(t *testing.T) {
 							select {
 							case <-both:
 							case <-time.After(5 * time.Second):
-								return errors.New("第二本未并发写入")
+								return errors.New("第二本未并发同步")
 							}
 						case 2:
 							close(both)
@@ -42,8 +42,8 @@ func TestBatchStagesTwoAndPublishesInOrder(t *testing.T) {
 					Link: func(dir *os.Root, from, to string) error {
 						if len(published) == 0 {
 							files, err := os.ReadDir(dir.Name())
-							if err != nil || len(files) != 2 || started.Load() != 2 {
-								return fmt.Errorf("首次发布前应只有两份临时包 %v %v", files, err)
+							if err != nil || len(files) != 3 || started.Load() != 3 {
+								return fmt.Errorf("首次发布前应已同步整组三份临时包 %v %v", files, err)
 							}
 						}
 						published = append(published, to)
@@ -63,28 +63,48 @@ func TestBatchStagesTwoAndPublishesInOrder(t *testing.T) {
 	}
 }
 
-func TestBatchReplansWhenTriggerClaimsNextName(t *testing.T) {
-	s := benchmarkLibrary(t, sampleBooks(t, 2), 2)
+func TestBatchReplansWhenTriggerClaimsLaterName(t *testing.T) {
+	s := benchmarkLibrary(t, sampleBooks(t, 3), 3)
 	err := WithWritable(s, func(pool *sql.DB, p Paths) error {
 		if _, err := pool.Exec(`CREATE TRIGGER claim AFTER UPDATE OF packed_path ON manga WHEN NEW.gid='ehv:1'
  BEGIN INSERT INTO manga(gid,title,source_path,packed_path,status,created_at,updated_at)
- VALUES('ehv:3','Other','','Artist/Book2.cbz','organized',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP); END;`); err != nil {
+ VALUES('ehv:4','Other','','Artist/Book3.cbz','organized',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP); END;`); err != nil {
 			return err
 		}
-		r, err := packBatch(pool, p, func(int, int, string) {}, []string{"ehv:1", "ehv:2"})
-		if err != nil || r.Success != 2 || len(r.Warnings) != 0 {
+		r, err := packBatch(pool, p, func(int, int, string) {}, []string{"ehv:1", "ehv:2", "ehv:3"})
+		if err != nil || r.Success != 3 || len(r.Warnings) != 0 {
 			return fmt.Errorf("重新选择名称失败 %+v %v", r, err)
 		}
 		var path string
-		if err := pool.QueryRow("SELECT packed_path FROM manga WHERE gid='ehv:2'").Scan(&path); err != nil {
+		if err := pool.QueryRow("SELECT packed_path FROM manga WHERE gid='ehv:3'").Scan(&path); err != nil {
 			return err
 		}
-		if path != "Artist/Book2 [ehv_2].cbz" {
-			return fmt.Errorf("第二本名称错误 %q", path)
+		if path != "Artist/Book3 [ehv_3].cbz" {
+			return fmt.Errorf("第三本名称错误 %q", path)
 		}
 		files, err := os.ReadDir(filepath.Join(p.Kavita, "Artist"))
-		if err != nil || len(files) != 2 || !strings.HasSuffix(path, "/"+files[1].Name()) {
+		if err != nil || len(files) != 3 || !strings.HasSuffix(path, "/"+files[2].Name()) {
 			return fmt.Errorf("临时件残留或目标错误 %v %v", files, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBatchReplansFailedWriteAfterSourceChange(t *testing.T) {
+	s := benchmarkLibrary(t, sampleBooks(t, 2), 2)
+	err := WithWritable(s, func(pool *sql.DB, p Paths) error {
+		_, err := pool.Exec(`UPDATE manga SET source_path=? WHERE gid='ehv:2';
+ CREATE TRIGGER repair AFTER UPDATE OF packed_path ON manga WHEN NEW.gid='ehv:1'
+ BEGIN UPDATE manga SET source_path=NEW.source_path WHERE gid='ehv:2'; END;`, filepath.Join(p.Download, "missing"))
+		if err != nil {
+			return err
+		}
+		r, err := packBatch(pool, p, func(int, int, string) {}, []string{"ehv:1", "ehv:2"})
+		if err != nil || r.Success != 2 || r.Failed != 0 {
+			return fmt.Errorf("源路径恢复后未重新打包 %+v %v", r, err)
 		}
 		return nil
 	})
