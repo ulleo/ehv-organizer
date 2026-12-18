@@ -51,20 +51,14 @@ func (d *Dialogs) Reveal(value string) error {
 // repacking. Resolve the reservation with the same rules as the packer.
 func (d *Dialogs) RevealPacked(gid string) error {
 	s := d.Library
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	db, err := openReadOnly(s.path)
+	s.mu.RLock()
+	rel, root, catalog, err := s.packedLocation(gid)
+	current := s.current
+	s.mu.RUnlock()
 	if err != nil {
 		return err
 	}
-	defer db.Close()
-	var rel, root string
-	err = db.QueryRow("SELECT coalesce(packed_path,''),"+rootQuery+" FROM manga WHERE gid=?2", initialArchiveRoot, gid).Scan(&rel, &root)
-	root = cmp.Or(root, s.current.Kavita)
-	if err != nil || rel == "" || root == "" {
-		return errors.New("未找到对应的书库，请先打开工作库并检查设置。")
-	}
-	lib, err := cbz.NewLibrary(db, root, s.current.Download, s.current.Export)
+	lib, err := catalog.Check(root, current.Export)
 	if err != nil {
 		return err
 	}
@@ -77,6 +71,22 @@ func (d *Dialogs) RevealPacked(gid string) error {
 		return errors.New("上次打包的目标目录不存在或无法访问。请核对书库位置，或重新打包后再打开。")
 	}
 	return d.OpenFolder(parent)
+}
+
+func (s *Service) packedLocation(gid string) (string, string, *cbz.Catalog, error) {
+	db, err := s.openView()
+	if err != nil {
+		return "", "", nil, err
+	}
+	defer db.Close()
+	var rel, root string
+	err = db.QueryRow("SELECT coalesce(packed_path,''),"+rootQuery+" FROM manga WHERE gid=?2", initialArchiveRoot, gid).Scan(&rel, &root)
+	root = cmp.Or(root, s.current.Kavita)
+	if err != nil || rel == "" || root == "" {
+		return "", "", nil, errors.New("未找到对应的书库，请先打开工作库并检查设置。")
+	}
+	catalog, err := cbz.ReadCatalog(db, s.current.Download)
+	return rel, root, catalog, err
 }
 
 var galleryID = regexp.MustCompile(`^ehv:[0-9]+$`)
@@ -99,9 +109,9 @@ func (d *Dialogs) VisitGallery(gid string) error {
 }
 
 func (s *Service) galleryAddress(gid string) (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	db, err := openReadOnly(s.path)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	db, err := s.openView()
 	if err != nil {
 		return "", err
 	}

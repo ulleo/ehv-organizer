@@ -38,14 +38,24 @@ type Membership struct {
 }
 
 func (s *Service) Detail(gid string) (*Detail, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	db, err := openReadOnly(s.path)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	db, err := s.openView()
 	if err != nil {
 		return nil, err
 	}
-	defer db.Close()
-	return readDetail(db, gid)
+	d, err := readDetail(db, gid)
+	db.Close()
+	if err == nil {
+		d.checkSource()
+	}
+	return d, err
+}
+
+// Don't hold a SQLite snapshot while waiting for an external drive.
+func (d *Detail) checkSource() {
+	info, err := os.Stat(d.SourcePath)
+	d.SourceExists = err == nil && info.IsDir()
 }
 
 // Read-only browsing does not run the legacy is_special migration.
@@ -73,9 +83,6 @@ func readDetail(db sqliteReader, gid string) (*Detail, error) {
 	if err != nil {
 		return nil, unsupported
 	}
-	info, err := os.Stat(d.SourcePath)
-	d.SourceExists = err == nil && info.IsDir()
-
 	tags, err := db.Query(`SELECT t.id, d.namespace, d.name, coalesce(d.display_name,''), coalesce(t.origin,'')
         FROM tags t JOIN tag_definitions d ON d.id=t.tag_def_id
         WHERE t.manga_gid=? ORDER BY t.id`, gid)

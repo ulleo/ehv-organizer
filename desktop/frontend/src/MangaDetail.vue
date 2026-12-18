@@ -15,7 +15,7 @@ const props = defineProps<{ gid: string; locate?: boolean }>()
 defineEmits<{ close: []; locate: [] }>()
 const { writable, editor } = useLibraryViews()
 const session = editor(props.gid)
-const { item, form, load, error, saving, save, dirty, feedback } = session
+const { item, form, load, error, saving, canSave, save, dirty, feedback } = session
 const fields = {
   title: '原标题', title_japanese: '日文标题', final_title: '整理后标题',
   sub_title: '子标题', category: '分类', language: '语言',
@@ -170,7 +170,7 @@ onMounted(load)
       </span>
       <FetchTagsButton :gids="[gid]" :disabled="saving" />
       <PackButton :item="item" :saving="saving" />
-      <button class="primary shrink-0" :disabled="saving || !dirty" @click="save()">{{ saving ? '保存中…' : '保存修改' }}</button>
+      <button class="primary shrink-0" :disabled="!canSave || !dirty" @click="save()">{{ saving ? '保存中…' : '保存修改' }}</button>
     </footer>
   </aside>
 </template>

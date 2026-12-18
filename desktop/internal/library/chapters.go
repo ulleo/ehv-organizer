@@ -2,7 +2,6 @@ package library
 
 import (
 	"cmp"
-	"database/sql"
 	"math"
 	"strconv"
 	"strings"
@@ -17,7 +16,7 @@ type seriesEntry struct {
 }
 
 // Group by member so that historical series spanning folders appear once per actual folder.
-func readTreeSeries(db *sql.DB) (map[string][]seriesEntry, []seriesEntry, error) {
+func readTreeSeries(db sqliteReader) (map[string][]seriesEntry, []seriesEntry, error) {
 	rows, err := db.Query(`SELECT s.id,s.name,coalesce(s.target_folder,''),ms.manga_gid,ms.chapter
         FROM series s LEFT JOIN manga_series ms ON s.id=ms.series_id ORDER BY s.id,ms.rowid`)
 	if err != nil {

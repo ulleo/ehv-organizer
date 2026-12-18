@@ -77,6 +77,12 @@ func (m *Manager) Start(phase string, work func(Report) (Result, error)) (string
 	return id, nil
 }
 
+func (m *Manager) Running() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.current.Status == "running"
+}
+
 func (m *Manager) Progress(id string) (Progress, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

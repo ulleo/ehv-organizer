@@ -19,9 +19,14 @@ type Stats struct {
 }
 
 func (s *Service) Search(number int, title, status string) (*Page, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	page, err := queryPage(s.path, number, title, status)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	db, err := s.openView()
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	page, err := queryPage(db, s.path, number, title, status)
 	if err == nil {
 		page.Writable = s.identity != nil
 	}
@@ -29,25 +34,24 @@ func (s *Service) Search(number int, title, status string) (*Page, error) {
 }
 
 func readPage(path string, number int) (*Page, error) {
-	return queryPage(path, number, "", "")
-}
-
-func queryPage(path string, number int, title, status string) (*Page, error) {
-	if number < 1 {
-		return nil, errors.New("页码必须大于零。")
-	}
 	db, err := openReadOnly(path)
 	if err != nil {
 		return nil, err
 	}
 	defer db.Close()
+	return queryPage(db, path, number, "", "")
+}
 
+func queryPage(db sqliteReader, path string, number int, title, status string) (*Page, error) {
+	if number < 1 {
+		return nil, errors.New("页码必须大于零。")
+	}
 	page := Page{Name: filepath.Base(path), Page: number, PageSize: 20, Items: []Manga{}}
 	stats := &page.Stats
 	// instr treats %, _, and backslashes literally, like the escaped LIKE in the web app.
 	const where = `WHERE (?1 = '' OR instr(lower(title),lower(?1)) OR instr(lower(final_title),lower(?1)))
         AND (?2 = '' OR status = ?2)`
-	err = db.QueryRow(`SELECT COUNT(*), COUNT(*) FILTER(WHERE status='pending'),
+	err := db.QueryRow(`SELECT COUNT(*), COUNT(*) FILTER(WHERE status='pending'),
         COUNT(*) FILTER(WHERE status='organized'), COUNT(*) FILTER(WHERE status='packed'),
         COUNT(*) FILTER(WHERE status='error'), COUNT(*) FILTER(`+where+`) FROM manga`, title, status).
 		Scan(&stats.Total, &stats.Pending, &stats.Organized, &stats.Packed, &stats.Error, &page.Total)

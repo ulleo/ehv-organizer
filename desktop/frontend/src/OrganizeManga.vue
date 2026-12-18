@@ -2,11 +2,9 @@
 import { computed, ref } from 'vue'
 import { useLibraryViews } from './editor'
 import { loadTree, organize, moveToFolder, moveToTag, type Detail, type Tag } from './library'
-import { useTasks } from './tasks'
 
 const props = defineProps<{ item: Detail; saving: boolean }>()
-const { refresh } = useLibraryViews()
-const tasks = useTasks()
+const { refresh, canWrite } = useLibraryViews()
 const busy = ref(false)
 const error = ref('')
 const message = ref('')
@@ -43,6 +41,7 @@ async function chooseFolder() {
 }
 
 async function submit(tag?: Tag) {
+  if (!canWrite.value || busy.value || props.saving) return
   const moving = !!mode.value
   busy.value = true
   error.value = message.value = ''
@@ -62,7 +61,7 @@ async function submit(tag?: Tag) {
 </script>
 
 <template>
-  <fieldset class="mt-4 min-w-0 rounded-lg bg-slate-50 p-3" :disabled="busy || saving || tasks?.running.value">
+  <fieldset class="mt-4 min-w-0 rounded-lg bg-slate-50 p-3" :disabled="busy || saving || !canWrite">
     <p v-if="item.target_folder && item.target_folder !== '_unknown'">目标分组 · {{ item.target_folder }}</p>
     <p v-else class="text-amber-800">未分组，无法入库</p>
     <div v-if="!mode" class="mt-2 flex flex-wrap items-center gap-2">

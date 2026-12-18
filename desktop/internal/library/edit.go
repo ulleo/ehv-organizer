@@ -55,6 +55,7 @@ func (s *Service) SaveManga(gid string, edit MangaEdit) (*Detail, error) {
 	if err != nil {
 		return nil, err
 	}
+	saved.checkSource()
 	return saved, nil
 }
 
@@ -221,5 +222,6 @@ func (s *Service) SetTagManual(gid string, key TagKey, manual bool) (*Detail, er
 	if err != nil {
 		return nil, err
 	}
+	saved.checkSource()
 	return saved, nil
 }

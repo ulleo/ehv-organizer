@@ -1,5 +1,6 @@
-import { computed, inject, onUnmounted, provide, reactive, ref, type InjectionKey } from 'vue'
+import { computed, inject, onUnmounted, provide, reactive, ref, type ComputedRef, type InjectionKey } from 'vue'
 import { getDetail, saveManga, setTagManual, type Detail, type Editable, type MangaEdit, type Tag, type TagSuggestion } from './library'
+import { createSinglePack, useTasks } from './tasks'
 
 const keys = ['is_special', 'title', 'title_japanese', 'final_title', 'sub_title', 'category', 'language', 'notes', 'status'] as const
 
@@ -55,11 +56,12 @@ function applyTags(original: Tag[], edits: TagChanges) {
   return [...result.values()]
 }
 
-function createEditor(gid: string, changed: () => void) {
+function createEditor(gid: string, canWrite: ComputedRef<boolean>, changed: () => void) {
   const item = ref<Detail>()
   const form = ref<Editable>()
   const error = ref('')
   const saving = ref(false)
+  const canSave = computed(() => canWrite.value && !saving.value)
   const feedback = ref('')
   const namespace = ref('')
   const name = ref('')
@@ -137,7 +139,7 @@ function createEditor(gid: string, changed: () => void) {
   const dirty = computed(() => edits.value.size > 0 || Object.keys(changes.value).length > 0)
 
   async function save(toggle?: Tag) {
-    if (saving.value || !item.value) return
+    if (!canSave.value || !item.value) return
     const patch: MangaEdit = toggle ? {} : { ...changes.value }
     if (!toggle && edits.value.size) {
       patch.tags = tags.value.map(tagKey)
@@ -169,12 +171,14 @@ function createEditor(gid: string, changed: () => void) {
     }
   }
 
-  return { item, form, load, error, saving, save, dirty, feedback, tags, editTag, addTag, namespace, name, chapterDrafts }
+  return { item, form, load, error, saving, canSave, save, dirty, feedback, tags, editTag, addTag, namespace, name, chapterDrafts }
 }
 
 export type Editor = ReturnType<typeof createEditor>
 const viewsKey: InjectionKey<{
   writable: boolean
+  canWrite: ComputedRef<boolean>
+  singlePack: ReturnType<typeof createSinglePack>
   editor: (gid: string) => Editor
   discardChapterDrafts: (seriesId: number, gid?: string) => void
   refresh: () => Promise<void>
@@ -182,6 +186,10 @@ const viewsKey: InjectionKey<{
 }> = Symbol('library')
 
 export function provideLibraryViews(writable: boolean, reloadPage: () => Promise<void>) {
+  // Keep the working-copy views and local drafts mounted while writes are paused.
+  const tasks = useTasks()
+  const singlePack = tasks?.singlePack ?? createSinglePack()
+  const canWrite = computed(() => writable && !(tasks?.running.value ?? singlePack.busy))
   // App remounts LibraryBrowser when switching databases.
   const drafts = new Map<string, Editor>()
   let active: { session: Editor } | undefined
@@ -210,7 +218,7 @@ export function provideLibraryViews(writable: boolean, reloadPage: () => Promise
 
   function editor(gid: string) {
     // A save already returns the confirmed detail inside its transaction.
-    const session = drafts.get(gid) ?? createEditor(gid, () => refresh(false))
+    const session = drafts.get(gid) ?? createEditor(gid, canWrite, () => refresh(false))
     drafts.set(gid, session)
     // The tree and list can mount the same editor before the old view unmounts.
     const view = { session }
@@ -222,7 +230,7 @@ export function provideLibraryViews(writable: boolean, reloadPage: () => Promise
     return session
   }
 
-  const views = { writable, editor, discardChapterDrafts, registerTree, refresh: () => refresh() }
+  const views = { writable, canWrite, singlePack, editor, discardChapterDrafts, registerTree, refresh: () => refresh() }
   provide(viewsKey, views)
   return views
 }

@@ -5,7 +5,7 @@ import { detectSeries, applyDetectedSeries, type SeriesPreview } from './series'
 
 const props = defineProps<{ gids: string[]; selected: boolean }>()
 const emit = defineEmits<{ done: [] }>()
-const { refresh } = useLibraryViews()
+const { refresh, canWrite } = useLibraryViews()
 const feedback = ref('')
 const choices = ref<{ target: number | ''; name: string }[]>([])
 let scope: string[]
@@ -42,7 +42,7 @@ function cancel() {
 }
 
 async function apply() {
-  if (busy.value || !preview.value) return
+  if (!canWrite.value || busy.value || !preview.value) return
   busy.value = true
   error.value = ''
   try {
@@ -69,7 +69,7 @@ async function apply() {
 </script>
 
 <template>
-  <button class="secondary" :disabled="busy || !gids.length" @click="detect">
+  <button class="secondary" :disabled="!canWrite || busy || !gids.length" @click="detect">
     识别系列 · {{ selected ? '所选' : '本目录' }}
   </button>
   <p v-if="feedback" role="status" class="w-full text-teal-800">{{ feedback }}</p>
@@ -110,7 +110,7 @@ async function apply() {
     <p v-if="error" role="alert" class="mb-3 text-rose-800">{{ error }}</p>
     <div class="flex justify-end gap-2">
       <button class="secondary" :disabled="busy" @click="cancel">取消</button>
-      <button v-if="preview.groups.length" class="primary" :disabled="busy" @click="apply">确认应用</button>
+      <button v-if="preview.groups.length" class="primary" :disabled="!canWrite || busy" @click="apply">确认应用</button>
     </div>
   </dialog>
 </template>

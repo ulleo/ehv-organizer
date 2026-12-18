@@ -21,16 +21,16 @@ type PackResult struct {
 }
 
 func (s *Service) Pack(gid string) (*PackResult, error) {
-	if task, _ := s.TaskProgress(""); task.Status == "running" {
-		return nil, errors.New("已有后台任务正在运行，请等待完成后重试。")
+	if err := s.reserveWriter(); err != nil {
+		return nil, err
 	}
-	var result *PackResult
-	err := WithWritable(s, func(db *sql.DB, p Paths) error {
-		var err error
-		result, err = PackOne(db, p, gid)
-		return err
-	})
-	return result, err
+	defer s.writer.Unlock()
+	db, p, err := s.openLiveWriter()
+	if err != nil {
+		return nil, err
+	}
+	defer s.closeLiveWriter(db)
+	return PackOne(db, p, gid)
 }
 
 // PackOne runs within WithWritable, including any post-commit cleanup.

@@ -3,9 +3,7 @@ package library
 import (
 	"database/sql"
 	"errors"
-	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 )
 
@@ -36,8 +34,10 @@ func NewDesktop(chooseFile func() (string, error), settingsFile string) *Service
 }
 
 func (s *Service) Configure(req Setup) (*Page, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lockWrite(); err != nil {
+		return nil, err
+	}
+	defer s.unlockWrite()
 	p := req.Paths
 	if err := p.resolve(); err != nil {
 		return nil, err
@@ -162,12 +162,7 @@ func (s *Service) activate(p Paths, previous *Paths, expected os.FileInfo) (*Pag
 }
 
 func openWritable(path string) (*sql.DB, error) {
-	filename := filepath.ToSlash(path)
-	if filepath.VolumeName(path) != "" {
-		filename = "/" + filename
-	}
-	uri := url.URL{Scheme: "file", Path: filename, RawQuery: "mode=rw&_txlock=immediate&_pragma=foreign_keys(1)"}
-	db, err := sql.Open("sqlite", uri.String())
+	db, err := openSQLite(path, "mode=rw&_txlock=immediate&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)")
 	if err != nil {
 		return nil, err
 	}

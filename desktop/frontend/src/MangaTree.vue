@@ -18,7 +18,6 @@ import DirectoryPanel from './DirectoryPanel.vue'
 import MangaDetail from './MangaDetail.vue'
 import TreeBranch from './TreeBranch.vue'
 import { useLibraryViews } from './editor'
-import { useTasks } from './tasks'
 import { states } from './status'
 
 const props = defineProps<{ keyword: string; status: TreeNode['status']; focusGid?: string }>()
@@ -124,12 +123,11 @@ async function load() {
   }
 }
 
-const { writable, registerTree, refresh } = useLibraryViews()
-const tasks = useTasks()
+const { writable, canWrite, registerTree, refresh } = useLibraryViews()
 const moving = ref(false)
 const moveError = ref('')
 const moveNotice = ref('')
-const movable = computed(() => writable && !moving.value && !tasks?.running.value)
+const movable = computed(() => canWrite.value && !moving.value)
 let dragging: string | undefined
 let hovered: HTMLButtonElement | undefined
 const peekFolder = ref('')

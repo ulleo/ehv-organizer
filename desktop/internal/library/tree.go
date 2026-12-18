@@ -2,7 +2,6 @@ package library
 
 import (
 	"cmp"
-	"database/sql"
 	"slices"
 	"strings"
 )
@@ -73,7 +72,7 @@ func authorFolder(tags []Tag) string {
 	return "_unknown"
 }
 
-func readAuthors(db *sql.DB) (map[string][]Tag, error) {
+func readAuthors(db sqliteReader) (map[string][]Tag, error) {
 	rows, err := db.Query(`SELECT t.manga_gid,d.namespace,d.name
        FROM tags t JOIN tag_definitions d ON d.id=t.tag_def_id
        WHERE d.namespace IN ('artist','cosplayer','group') ORDER BY t.id`)
@@ -97,9 +96,9 @@ func readAuthors(db *sql.DB) (map[string][]Tag, error) {
 }
 
 func (s *Service) Tree() ([]*TreeNode, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	db, err := openReadOnly(s.path)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	db, err := s.openView()
 	if err != nil {
 		return nil, err
 	}

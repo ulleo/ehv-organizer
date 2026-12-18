@@ -69,14 +69,21 @@ func (s *Service) rememberDownloads(roots ...string) {
 }
 
 func (s *Service) Settings() Paths {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.current
 }
 
 func (s *Service) Resume() (*Page, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lockWrite(); err != nil {
+		// A reloaded WebView can reattach to this worker without reopening
+		// the database, rewriting settings, or resetting task progress.
+		if errors.Is(err, errRunning) || errors.Is(err, errBusy) {
+			return s.List(1)
+		}
+		return nil, err
+	}
+	defer s.unlockWrite()
 	p, err := s.savedPaths()
 	if err != nil || p.Database == "" {
 		return nil, err
