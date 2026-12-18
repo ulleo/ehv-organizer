@@ -157,6 +157,67 @@ func TestBatchPackMixedDirectory(t *testing.T) {
 	readBytes(t, filepath.Join(p.Kavita, "Artist/Last.cbz"))
 }
 
+func TestBatchPackSameTitleInRequestOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name, first, second string
+		setup               func(*testing.T, *library.Service)
+	}{
+		{"new", ordinary, suffixed, nil},
+		{"rollback", "", ordinary, func(t *testing.T, s *library.Service) {
+			editPack(t, s, `CREATE TRIGGER reject BEFORE UPDATE OF packed_path ON manga WHEN NEW.gid='ehv:43'
+ BEGIN SELECT RAISE(ABORT,'reject'); END;`)
+		}},
+		{"move", "Artist/Moved.cbz", ordinary, func(t *testing.T, s *library.Service) {
+			if _, err := s.Pack("ehv:43"); err != nil {
+				t.Fatal(err)
+			}
+			editPack(t, s, "UPDATE manga SET final_title='Moved',status='organized' WHERE gid='ehv:43'")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, p := packSetup(t)
+			editPack(t, s, `INSERT INTO manga(gid,title,source_path,target_folder,status,created_at,updated_at)
+ SELECT 'ehv:43',title,source_path,target_folder,status,created_at,updated_at FROM manga`)
+			if tc.setup != nil {
+				tc.setup(t, s)
+			}
+			id, err := s.StartBatchPack([]string{"ehv:43", "ehv:42", "ehv:42"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := awaitPack(t, s, id)
+			failed := 0
+			if tc.first == "" {
+				failed = 1
+			}
+			if r.Total != 3 || r.Success != 2-failed || r.Failed != failed || r.Skipped != 1 {
+				t.Fatalf("重复项应跳过一次：%+v", r)
+			}
+			for gid, path := range map[string]string{"ehv:43": tc.first, "ehv:42": tc.second} {
+				d, err := s.Detail(gid)
+				if err != nil || d.PackedPath != path {
+					t.Fatalf("%s 应登记 %q，得到 %v %v", gid, path, d, err)
+				}
+				if path == "" {
+					if d.Status != "organized" {
+						t.Fatal(d)
+					}
+					continue
+				}
+				z, err := zip.OpenReader(filepath.Join(p.Kavita, path))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer z.Close()
+				xml, err := fs.ReadFile(&z.Reader, "ComicInfo.xml")
+				if err != nil || d.Status != "packed" || !bytes.Contains(xml, []byte("<Gid>"+gid+"</Gid>")) {
+					t.Fatalf("%s 归属或状态错误：%v %s %v", path, d, xml, err)
+				}
+			}
+		})
+	}
+}
+
 func TestPackAllWarnsWhenOldCopyClaimedAtCommit(t *testing.T) {
 	s, p := rebuildSetup(t, "Old/Copy.cbz")
 	old := priorCBZ(t, p.Kavita, "Old/Copy.cbz", "ehv:42")

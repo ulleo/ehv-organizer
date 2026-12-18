@@ -5,9 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 
+	"github.com/ulleo/ehv-organizer/desktop/internal/cbz"
+	"github.com/ulleo/ehv-organizer/desktop/internal/safepath"
 	"github.com/ulleo/ehv-organizer/desktop/internal/tasks"
 )
 
@@ -45,6 +48,10 @@ func (s *Service) StartBatchPack(gids []string) (string, error) {
 const preloadTagsAt = 64
 
 func packBatch(pool *sql.DB, p Paths, report tasks.Report, gids []string) (tasks.Result, error) {
+	return (packStorage{}).batch(pool, p, report, gids)
+}
+
+func (disk packStorage) batch(pool *sql.DB, p Paths, report tasks.Report, gids []string) (tasks.Result, error) {
 	r := tasks.Result{Total: len(gids)}
 	if p.Kavita == "" {
 		return r, errors.New("请先在设置中选择目标书库。")
@@ -58,10 +65,31 @@ func packBatch(pool *sql.DB, p Paths, report tasks.Report, gids []string) (tasks
 	if len(gids) >= preloadTagsAt {
 		db.preloadTags(p.Download)
 	}
+	// Hold at most one additional temporary CBZ, including completed work
+	// awaiting publication. No worker may publish, clean up or use SQLite.
+	var ahead *packJob
+	var plannedWith *cbz.Catalog
 	for i, gid := range gids {
 		report(i+1, r.Total, "正在打包 · "+gid)
-		book, err := db.loadBook(db, p, gid)
-		if err == nil && book.Status == "packed" {
+		job := ahead
+		ahead = nil
+		// A trigger or external commit may change any book's reservations,
+		// even if this title and its metadata are unchanged.
+		if job != nil && (db.refresh(db, p.Download) != nil || db.catalog != plannedWith || !job.stillMissing()) {
+			writeErr := <-job.done
+			if issue := errors.Join(writeErr, job.close()); issue != nil {
+				r.Warnings = append(r.Warnings, gid+"："+issue.Error())
+			}
+			job = nil
+		}
+		var book cbz.Book
+		var err error
+		if job != nil {
+			book = job.book
+		} else {
+			book, err = db.loadBook(db, p, gid)
+		}
+		if job == nil && err == nil && book.Status == "packed" {
 			if db.verified == nil {
 				db.verified, err = db.checkPaths(db, p)
 			}
@@ -74,10 +102,22 @@ func packBatch(pool *sql.DB, p Paths, report tasks.Report, gids []string) (tasks
 			r.Warnings = append(r.Warnings, fmt.Sprintf("%s：属于 %d 个系列，打包仅采用第一个", gid, book.SeriesCount))
 		}
 		// Even a failed repair can change reservations. Only share a snapshot
-		// across consecutive read-only checks, and let PackOne recheck each write.
+		// across consecutive read-only checks.
 		db.verified = nil
-		result, err := (packStorage{}).packOne(db, p, gid)
+		more := i+1 < len(gids)
+		if job == nil && err == nil {
+			job, err = disk.startPack(db, p, book, more)
+		}
+		var result *PackResult
+		if err == nil {
+			if more && job.independent() {
+				ahead = disk.startNext(db, p, job, gids[i+1])
+				plannedWith = db.catalog
+			}
+			result, err = job.finish(db, p)
+		}
 		if err != nil {
+			err = db.packFailed(p, gid, err)
 			r.Failed++
 			r.Errors = append(r.Errors, gid+"："+err.Error())
 			continue
@@ -88,4 +128,38 @@ func packBatch(pool *sql.DB, p Paths, report tasks.Report, gids []string) (tasks
 		}
 	}
 	return r, nil
+}
+
+// A rename can free a preferred name even when the old file is missing.
+// Finish moves and replacements before choosing names for subsequent books.
+func (j *packJob) independent() bool {
+	return j.old.info == nil && j.target.info == nil &&
+		(j.book.PackedPath == "" || j.book.PackedPath == j.target.rel)
+}
+
+// An external copy may have restored a missing CBZ since planning. In that
+// case check it from scratch, including the ordinary packed/skip decision.
+func (j *packJob) stillMissing() bool {
+	_, err := os.Lstat(j.target.dest)
+	return os.IsNotExist(err)
+}
+
+// If the next book already exists, collides or cannot be staged, retry
+// normally when its turn arrives, after the current commit or rollback.
+func (disk packStorage) startNext(db *packSession, p Paths, current *packJob, gid string) *packJob {
+	if current.book.GID == gid {
+		return nil
+	}
+	book, err := db.loadBook(db, p, gid)
+	if err != nil {
+		return nil
+	}
+	next, err := disk.plan(db, p, book)
+	if err != nil || !next.independent() || safepath.Overlaps(current.target.dest, next.target.dest) {
+		return nil
+	}
+	if err := next.start(true); err != nil {
+		return nil
+	}
+	return next
 }
