@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { searchTags, tagNamespaces, type TagSuggestion } from './library'
-import type { Editor } from './editor'
+import { tagLabel, type Editor } from './editor'
 
 const props = defineProps<{ session: Editor }>()
-const { tags, namespace, name, canSave, save, addTag, editTag } = props.session
+const { namespace, name, addTag } = props.session
 
 const namespaces = ref(['artist', 'group', 'cosplayer', 'language', 'character', 'parody', 'male', 'female', 'other', 'tag'])
 async function loadNamespaces() {
@@ -67,36 +67,15 @@ watch([index, choices], () => {
   list.value?.children[index.value]?.scrollIntoView?.({ block: 'nearest' })
 }, { flush: 'post' })
 
-function translation(tag: Pick<TagSuggestion, 'display_name' | 'name'>) {
-  // Keep translation text without requesting remote Markdown icons.
-  const label = tag.display_name?.replace(/!\[[^\]]*\]\([^)]*\)/g, '').trim()
-  return label === tag.name ? '' : label
-}
-
 function label(item: TagSuggestion) {
-  const display = translation(item)
-  const text = display ? `${display} (${item.name})` : item.name
+  const text = tagLabel(item)
   return namespace.value.trim() ? text : `${item.namespace}: ${text}`
 }
 </script>
 
 <template>
   <section class="mt-4">
-    <h3 class="text-xs text-slate-600">标签</h3>
-    <div class="mt-2 flex flex-wrap gap-1.5">
-      <span v-for="tag in tags" :key="JSON.stringify([tag.namespace, tag.name])"
-            class="inline-flex max-w-full items-center rounded-md bg-slate-100 pl-2 text-xs">
-        <span>{{ tag.namespace }}:{{ tag.name }} {{ translation(tag) }}</span>
-        <button :disabled="!canSave || !tag.id" :class="tag.origin === 'manual' ? 'text-amber-800' : 'text-slate-600'"
-                :aria-label="(tag.origin === 'manual' ? '取消手动 ' : '标为手动 ') + tag.namespace + ':' + tag.name"
-                title="点击切换标签来源，手动标签在拉取时保留" @click="save(tag)">
-          {{ tag.origin === 'manual' ? '手动' : '自动' }}
-        </button>
-        <button class="text-slate-600 hover:text-rose-700" :aria-label="'移除 ' + tag.namespace + ':' + tag.name"
-                @click="editTag(tag, true)">×</button>
-      </span>
-      <span v-if="!tags.length" class="text-xs text-slate-500">暂无标签</span>
-    </div>
+    <h3 class="text-xs text-slate-600">添加标签</h3>
     <form class="mt-2 flex gap-2" @submit.prevent="addTag()">
       <input v-model="namespace" placeholder="命名空间" aria-label="命名空间" list="namespaces" class="w-1/3" @focus="loadNamespaces">
       <datalist id="namespaces">
@@ -122,11 +101,6 @@ function label(item: TagSuggestion) {
 </template>
 
 <style scoped>
-span button {
-  padding: 0.4rem;
-  font-size: 0.75rem;
-  flex-shrink: 0;
-}
 input {
   border: 1px solid var(--color-slate-300);
   border-radius: 0.5rem;

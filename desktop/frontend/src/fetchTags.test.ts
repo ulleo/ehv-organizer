@@ -73,8 +73,8 @@ it('顶栏只补全无标签漫画，按当前任务呈现进度和结果，完�
   expect(app.get<HTMLInputElement>('input[aria-label="原标题"]').element.value).toBe('网站标题')
   expect(app.get<HTMLInputElement>('input[aria-label="整理后标题"]').element.value).toBe('整理草稿')
   expect(app.get<HTMLTextAreaElement>('textarea[aria-label="备注"]').element.value).toBe('拉取中编辑')
-  expect(app.get('aside').text()).toContain('artist:本地草稿')
-  expect(app.get('aside').text()).toContain('group:自动组')
+  expect(app.get('aside [aria-label="作者"]').text()).toContain('本地草稿')
+  expect(app.get('aside [aria-label="社团"]').text()).toContain('自动组')
   app.unmount()
 })
 
