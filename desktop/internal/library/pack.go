@@ -100,7 +100,7 @@ func recheckPack(db *packSession, p Paths, gid string) error {
 }
 
 func (disk packStorage) packBook(db *packSession, p Paths, gid string) (result *PackResult, err error) {
-	book, err := cbz.Load(db, gid)
+	book, err := db.loadBook(db, p, gid)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errors.New("漫画不存在，请刷新整理库。")
 	}
@@ -182,7 +182,7 @@ func (disk packStorage) packBook(db *packSession, p Paths, gid string) (result *
 		return nil, err
 	}
 	defer tx.Rollback()
-	current, err := cbz.Load(tx, gid)
+	current, err := db.loadBook(tx, p, gid)
 	if err != nil || !reflect.DeepEqual(book, current) {
 		return nil, fmt.Errorf("打包期间整理信息已变化，请重新打包")
 	}

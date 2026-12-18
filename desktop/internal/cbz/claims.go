@@ -45,11 +45,48 @@ func (c *Catalog) Reserve(gid, old, rel string) {
 	}
 }
 
-// Resolve a shared directory only once per check. If any entry could
-// redirect a leaf (including a newly created link), resolve each registered
-// path separately. Never reuse physical locations across a publication.
-func (l *Library) indexFolder(dir string, files claims) {
-	physical, err := safepath.Physical(filepath.Join(l.root, dir))
+// In a library with many authors, one fresh listing replaces a separate
+// lookup of each ordinary top-level directory. Never share it across checks.
+func (l *Library) indexFolders(folders map[string]claims) {
+	var direct map[string]bool
+	if len(folders) > 16 {
+		if entries, err := safepath.ReadEntries(l.root); err == nil {
+			direct = make(map[string]bool, len(entries))
+			for _, entry := range entries {
+				if entry.Type() == os.ModeDir {
+					direct[entry.Name()] = true
+				}
+			}
+		}
+	}
+	for dir, files := range folders {
+		l.indexFolder(dir, files, direct)
+	}
+}
+
+// The root was just resolved. Check every component beneath it, including
+// parents of missing directories. Links and possible Windows short names
+// still need full physical resolution.
+func (l *Library) physicalFolder(dir string, direct map[string]bool) (string, error) {
+	path := filepath.Join(l.root, dir)
+	for part := dir; part != "." && !direct[part]; part = filepath.Dir(part) {
+		if runtime.GOOS == "windows" {
+			return safepath.Physical(path)
+		}
+		info, err := os.Lstat(filepath.Join(l.root, part))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil || !info.IsDir() {
+			return safepath.Physical(path)
+		}
+	}
+	return path, nil
+}
+
+// A redirected leaf can reserve a different filename or directory.
+func (l *Library) indexFolder(dir string, files claims, direct map[string]bool) {
+	physical, err := l.physicalFolder(dir, direct)
 	if err == nil {
 		rel, err := filepath.Rel(l.root, physical)
 		if err == nil && filepath.IsLocal(rel) && plainFolder(physical, files) {
@@ -69,7 +106,23 @@ func (l *Library) indexFolder(dir string, files claims) {
 }
 
 func plainFolder(path string, files claims) bool {
-	entries, err := os.ReadDir(path)
+	// For sparse folders, checking the registered leaves individually is
+	// cheaper than opening and enumerating a directory for each author.
+	if runtime.GOOS != "windows" && len(files) <= 6 {
+		for _, owners := range files {
+			for _, name := range owners {
+				info, err := os.Lstat(filepath.Join(path, filepath.Base(slash(name))))
+				if os.IsNotExist(err) {
+					continue
+				}
+				if err != nil || info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	entries, err := safepath.ReadEntries(path)
 	if err != nil {
 		return os.IsNotExist(err)
 	}

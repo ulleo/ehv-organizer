@@ -36,6 +36,15 @@ type metadata struct {
 }
 
 func Load(db Reader, gid string) (Book, error) {
+	return TagIndex(nil).Load(db, gid)
+}
+
+// A batch can read the unindexed legacy tags table in insertion order once.
+// Callers must discard the index if the database changes outside the packer.
+type TagIndex map[string][]tag
+type tag struct{ namespace, name, display string }
+
+func (tags TagIndex) Load(db Reader, gid string) (Book, error) {
 	var book Book
 	var m metadata
 	err := db.QueryRow(`SELECT gid, status, coalesce(source_path,''), coalesce(packed_path,''),
@@ -50,9 +59,13 @@ func Load(db Reader, gid string) (Book, error) {
 		return Book{}, err
 	}
 	m.language = languageCode(m.language)
-	if err := m.readTags(db, gid); err != nil {
-		return Book{}, err
+	if tags == nil {
+		tags, err = readTags(db, " WHERE t.manga_gid=?", gid)
+		if err != nil {
+			return Book{}, err
+		}
 	}
+	m.applyTags(tags[gid])
 	folder := sanitize(m.folder)
 	if folder != "" && m.folder != "_unknown" {
 		stem := cmp.Or(m.title, gid)
@@ -80,19 +93,33 @@ func sanitize(name string) string {
 
 var icons = regexp.MustCompile(`!\[[^\]]*\]\([^)]*\)`)
 
-func (m *metadata) readTags(db Reader, gid string) error {
-	rows, err := db.Query(`SELECT d.namespace,d.name,coalesce(d.display_name,'') FROM tags t
-      JOIN tag_definitions d ON d.id=t.tag_def_id WHERE t.manga_gid=? ORDER BY t.id`, gid)
+func ReadTagIndex(db Reader) (TagIndex, error) {
+	return readTags(db, "")
+}
+
+func readTags(db Reader, filter string, args ...any) (TagIndex, error) {
+	rows, err := db.Query(`SELECT t.manga_gid,d.namespace,d.name,coalesce(d.display_name,'') FROM tags t
+ JOIN tag_definitions d ON d.id=t.tag_def_id`+filter+" ORDER BY t.id", args...)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
-	m.groups = make(map[string][]string)
+	tags := make(TagIndex)
 	for rows.Next() {
-		var ns, name, display string
-		if err := rows.Scan(&ns, &name, &display); err != nil {
-			return err
+		var gid string
+		var t tag
+		if err := rows.Scan(&gid, &t.namespace, &t.name, &t.display); err != nil {
+			return nil, err
 		}
+		tags[gid] = append(tags[gid], t)
+	}
+	return tags, rows.Err()
+}
+
+func (m *metadata) applyTags(tags []tag) {
+	m.groups = make(map[string][]string)
+	for _, t := range tags {
+		ns, name, display := t.namespace, t.name, t.display
 		if _, ok := m.groups[ns]; !ok {
 			m.namespaces = append(m.namespaces, ns)
 		}
@@ -101,7 +128,6 @@ func (m *metadata) readTags(db Reader, gid string) error {
 		}
 		m.groups[ns] = append(m.groups[ns], FormatTag(ns, name, display))
 	}
-	return rows.Err()
 }
 
 // FormatTag returns the text written to ComicInfo for a single tag.
