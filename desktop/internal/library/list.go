@@ -3,6 +3,7 @@ package library
 import (
 	"errors"
 	"path/filepath"
+	"strings"
 )
 
 var (
@@ -48,21 +49,24 @@ func queryPage(db sqliteReader, path string, number int, title, status string) (
 	}
 	page := Page{Name: filepath.Base(path), Page: number, PageSize: 20, Items: []Manga{}}
 	stats := &page.Stats
+	// Accept a copied GID or its number without changing the literal title query.
+	gid := "ehv:" + strings.TrimPrefix(strings.ToLower(strings.TrimSpace(title)), "ehv:")
 	// instr treats %, _, and backslashes literally, like the escaped LIKE in the web app.
-	const where = `WHERE (?1 = '' OR instr(lower(title),lower(?1)) OR instr(lower(final_title),lower(?1)))
+	const where = `WHERE (?1 = '' OR gid = ?3 OR instr(lower(title),lower(?1)) OR instr(lower(final_title),lower(?1)))
         AND (?2 = '' OR status = ?2)`
 	err := db.QueryRow(`SELECT COUNT(*), COUNT(*) FILTER(WHERE status='pending'),
         COUNT(*) FILTER(WHERE status='organized'), COUNT(*) FILTER(WHERE status='packed'),
-        COUNT(*) FILTER(WHERE status='error'), COUNT(*) FILTER(`+where+`) FROM manga`, title, status).
+        COUNT(*) FILTER(WHERE status='error'), COUNT(*) FILTER(`+where+`) FROM manga`, title, status, gid).
 		Scan(&stats.Total, &stats.Pending, &stats.Organized, &stats.Packed, &stats.Error, &page.Total)
 	if err != nil {
 		return nil, unsupported
 	}
 	page.Page = min(number, max(1, (page.Total+page.PageSize-1)/page.PageSize))
-	// Match the old list's insertion order when timestamps tie across page boundaries.
+	// Put the exact GID first, then preserve the original order across page boundaries.
 	rows, err := db.Query(`SELECT gid, coalesce(token, '') <> '', title, coalesce(final_title, ''),
         coalesce(category, ''), coalesce(language, ''), status, replace(updated_at, ' ', 'T')
-        FROM manga `+where+` ORDER BY updated_at DESC, rowid LIMIT ?3 OFFSET ?4`, title, status, page.PageSize, (page.Page-1)*page.PageSize)
+        FROM manga `+where+` ORDER BY gid = ?3 DESC, updated_at DESC, rowid LIMIT ?4 OFFSET ?5`,
+		title, status, gid, page.PageSize, (page.Page-1)*page.PageSize)
 	if err != nil {
 		return nil, unsupported
 	}

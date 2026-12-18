@@ -47,23 +47,28 @@ const matches = computed(() => {
   const query = props.keyword.toLowerCase()
   const status = props.status
   if (!query && !status) return
+  const gid = 'ehv:' + query.trim().replace(/^ehv:/, '')
   const visible = new Set<TreeNode>()
+  const gidPath = new Set<TreeNode>()
   function visit(node: TreeNode) {
-    let titleMatch = !query || node.name.toLowerCase().includes(query)
+    let statusMatch = !status || node.status === status
+    const gidMatch = node.gid === gid && statusMatch
+    if (gidMatch) gidPath.add(node)
+    let titleMatch = !query || gidMatch || node.name.toLowerCase().includes(query)
       || (node.name === '_unknown' && !node.gid && '未分组'.includes(query))
       || !!node.search_titles?.some(title => title.toLowerCase().includes(query))
-    let statusMatch = !status || node.status === status
     // As in the legacy tree, different children can satisfy the two filters.
     for (const child of node.children ?? []) {
       const found = visit(child)
       titleMatch ||= found.titleMatch
       statusMatch ||= found.statusMatch
+      if (gidPath.has(child)) gidPath.add(node)
     }
     if (titleMatch && statusMatch) visible.add(node)
     return { titleMatch, statusMatch }
   }
   roots.value?.forEach(visit)
-  return visible
+  return { visible, gidPath }
 })
 
 let revision = 0
@@ -94,7 +99,7 @@ function preferredPath(nodes: TreeNode[], match: (node: TreeNode) => boolean, wi
 function showManga(gid: string) {
   const path = preferredPath(roots.value ?? [], node => node.gid === gid, selected.value)
   if (!path) return
-  const visible = matches.value
+  const visible = matches.value?.visible
   if (visible && path.some(node => !visible.has(node))) emit('clearFilters')
   expandPath.value = path
   selected.value = path.at(-1)
@@ -218,7 +223,7 @@ onUnmounted(endDrag)
     <p v-else-if="!roots" role="status" class="text-sm text-slate-600">正在读取目录…</p>
     <p v-if="moveError" role="alert" class="sticky top-0 z-10 bg-white p-2 text-sm text-rose-800">{{ moveError }}</p>
     <p v-if="moveNotice" role="status" class="sticky top-0 z-10 bg-white p-2 text-sm text-teal-800 wrap-anywhere">{{ moveNotice }}</p>
-    <p v-if="roots && !error && matches?.size === 0" role="status" class="p-3 text-center text-sm text-slate-600">没有匹配的目录或漫画</p>
+    <p v-if="roots && !error && matches?.visible.size === 0" role="status" class="p-3 text-center text-sm text-slate-600">没有匹配的目录或漫画</p>
     <ul v-if="roots && !error" @dragstart="beginDrag" @dragend="endDrag"
         @dragover="dragOver" @dragleave="highlight()" @drop.prevent="drop">
       <TreeBranch v-for="node in roots" :key="node.name" :movable="movable" :node="node" :selected="selected"
