@@ -9,9 +9,20 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// ReadEntries keeps the standard library's directory-only open on Windows.
+// Windows can report a regular file as a missing or empty directory.
+// Callers allow missing directories, but must reject an existing file.
 func ReadEntries(path string) ([]os.DirEntry, error) {
-	return os.ReadDir(path)
+	entries, err := os.ReadDir(path)
+	if len(entries) == 0 && (err == nil || os.IsNotExist(err)) {
+		info, statErr := os.Stat(path)
+		if statErr != nil {
+			return nil, statErr
+		}
+		if !info.IsDir() {
+			return nil, &os.PathError{Op: "readdir", Path: path, Err: windows.ERROR_DIRECTORY}
+		}
+	}
+	return entries, err
 }
 
 // A junction can survive EvalSymlinks at the last component, or make it
