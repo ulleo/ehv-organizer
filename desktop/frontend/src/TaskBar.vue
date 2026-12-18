@@ -54,7 +54,7 @@ const scanLabel = computed(() => {
         <details v-if="progress.result.warnings?.length" class="mt-1 text-amber-900">
           <summary class="cursor-pointer">查看 {{ progress.result.warnings.length }} 条{{ progress.phase === 'packing' ? '警告' : '提示' }}</summary>
           <ul class="max-h-24 overflow-auto text-xs leading-5 wrap-anywhere"
-              :class="{ 'whitespace-pre-wrap': progress.result.source_conflicts }">
+              :class="{ 'whitespace-pre-wrap': scanLabel }">
             <li v-for="(warning, i) in progress.result.warnings" :key="i">{{ warning }}</li>
           </ul>
         </details>

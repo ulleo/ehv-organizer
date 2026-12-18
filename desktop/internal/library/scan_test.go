@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -157,7 +158,8 @@ func TestScanEnrichesMissingMetadataWithoutErasingEdits(t *testing.T) {
 	}
 	for range 2 {
 		got := scan(t, s)
-		if got.Status != "completed" || got.Result.Updated != 3 || !strings.Contains(strings.Join(got.Result.Warnings, " "), "1 本") {
+		if got.Status != "completed" || got.Result.Updated != 3 || !slices.Contains(got.Result.Warnings,
+			"EhViewer 导出库缺少 1 本漫画的下载记录，其中 1 本待整理。\n· ehv:102 · 待整理 · 保留原资料 · 缺记录") {
 			t.Fatal(got)
 		}
 		d, err := s.Detail("ehv:101")
@@ -188,6 +190,44 @@ func seedScanRows(t *testing.T, s *library.Service, statement string, args ...an
 	t.Helper()
 	if err := library.Write(s, func(tx *sql.Tx, _ library.Paths) error { _, err := tx.Exec(statement, args...); return err }); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestScanMissingExportListsOnlyUnmatchedDownloadsAndTheirFinalStatus(t *testing.T) {
+	root := t.TempDir()
+	export := database(t, `CREATE TABLE DOWNLOADS(GID,TOKEN,TITLE,TITLE_JPN,CATEGORY,SIMPLE_LANGUAGE);
+ CREATE TABLE Gallery_Tags(GID,ARTIST,COSPLAYER,CHARACTER,"GROUP",LANGUAGE,PARODY,FEMALE,MALE,MISC,MIXED,OTHER);
+ INSERT INTO DOWNLOADS VALUES(3,NULL,'',NULL,2,NULL);`)
+	p := library.Paths{Database: filepath.Join(root, "work.db"), Download: filepath.Join(root, "downloads"), Export: export, Kavita: filepath.Join(root, "library")}
+	for _, name := range []string{"1-下载名", "2-新作品", "3-有记录", "4-冲突A", "4-冲突B"} {
+		if err := os.MkdirAll(filepath.Join(p.Download, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := scanLibrary(t, p)
+	seedScanRows(t, s, `INSERT INTO manga(gid,title,final_title,status,source_path,target_folder,packed_path,created_at,updated_at)
+ VALUES ('ehv:1','原名','整理后书名','packed',?,'作者','作者/整理后书名.cbz','2026-01-01','2026-01-01')`, filepath.Join(p.Download, "1-下载名"))
+	got := scan(t, s)
+	if got.Status != "completed" || got.Result.New != 2 || got.Result.SourceConflicts != 1 {
+		t.Fatal(got, got.Result)
+	}
+	want := "EhViewer 导出库缺少 2 本漫画的下载记录，其中 1 本待整理。\n" +
+		"· ehv:1 · 已入库 · 保留原资料 · 整理后书名\n" +
+		"· ehv:2 · 待整理 · 按文件夹名新建 · 新作品"
+	if !slices.Contains(got.Result.Warnings, want) {
+		t.Fatalf("缺少下载记录的名单不正确：%q", got.Result.Warnings)
+	}
+	if page, err := s.List(1); err != nil || page.Stats.Pending != 2 {
+		t.Fatal(page, err)
+	}
+	// An empty, available target changes the packed record to organized.
+	// The warning must reflect the result of reconciliation, not its input.
+	if err := os.Mkdir(p.Kavita, 0700); err != nil {
+		t.Fatal(err)
+	}
+	again := runScan(t, s, "deep_scanning", s.StartDeepScan)
+	if again.Status != "completed" || again.Result.StalePacked != 1 || !strings.Contains(strings.Join(again.Result.Warnings, "\n"), "ehv:1 · 已整理 · 保留原资料 · 整理后书名") {
+		t.Fatal(again, again.Result)
 	}
 }
 

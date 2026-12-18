@@ -1,7 +1,9 @@
 package library
 
 import (
+	"cmp"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -127,10 +129,10 @@ func (s *Service) scan(db *sql.DB, p Paths, report tasks.Report, mode scanMode) 
 		return result, err
 	}
 	if data == nil {
-		result.Warnings = append(result.Warnings, "EhViewer 导出库未配置或不存在，仅从文件夹名建档。")
+		result.Warnings = append(result.Warnings, "EhViewer 导出库未配置或不存在。新增漫画按文件夹名建档，已有漫画保留原资料。")
 	}
 	available := archiveRootAvailable(p.Kavita)
-	missing := 0
+	missing := make(map[string]bool)
 	tx, err := db.Begin()
 	if err != nil {
 		return result, err
@@ -139,9 +141,6 @@ func (s *Service) scan(db *sql.DB, p Paths, report tasks.Report, mode scanMode) 
 	for i, folder := range folders {
 		report(i+1, len(folders), "正在扫描 "+filepath.Base(folder.path))
 		g := data[folder.gid]
-		if g == nil {
-			missing++
-		}
 		// Without the library, only an effective metadata change can
 		// invalidate an existing archive. Preserve all other previous states.
 		var before cbz.Book
@@ -154,6 +153,9 @@ func (s *Service) scan(db *sql.DB, p Paths, report tasks.Report, mode scanMode) 
 		added, err := importGallery(tx, folder.gid, folder.path, folder.title, g)
 		if err != nil {
 			return result, err
+		}
+		if data != nil && g == nil {
+			missing[folder.gid] = added
 		}
 		if before.Status == "packed" {
 			if err := MarkChanged(tx, before); err != nil {
@@ -174,16 +176,58 @@ func (s *Service) scan(db *sql.DB, p Paths, report tasks.Report, mode scanMode) 
 		}
 		result.Total++
 	}
-	if missing > 0 && data != nil {
-		result.Warnings = append(result.Warnings, fmt.Sprintf("%d 本漫画不在 EhViewer 导出库中，仅从文件夹名建档。", missing))
-	}
 	if err := reconcile(tx, p, available, conflicts, mode, report, &result); err != nil {
 		return result, err
+	}
+	if len(missing) > 0 {
+		warning, err := missingExportWarning(tx, missing)
+		if err != nil {
+			return result, err
+		}
+		if warning != "" {
+			result.Warnings = append(result.Warnings, warning)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return result, fmt.Errorf("扫描结果提交失败，已回滚：%w", err)
 	}
 	return result, nil
+}
+
+// Read the list titles and final statuses in one query, after CBZ reconciliation.
+func missingExportWarning(tx *sql.Tx, addedByGID map[string]bool) (string, error) {
+	ids, err := json.Marshal(addedByGID)
+	if err != nil {
+		return "", err
+	}
+	rows, err := tx.Query(`SELECT m.gid, coalesce(nullif(m.final_title,''),m.title), m.status
+		FROM json_each(?) j JOIN manga m ON m.gid=j.key ORDER BY m.gid`, string(ids))
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	labels := map[string]string{"pending": "待整理", "organized": "已整理", "packed": "已入库", "error": "有错误"}
+	var lines strings.Builder
+	total, pending := 0, 0
+	for rows.Next() {
+		var gid, title, status string
+		if err := rows.Scan(&gid, &title, &status); err != nil {
+			return "", err
+		}
+		total++
+		if status == "pending" {
+			pending++
+		}
+		action := "保留原资料"
+		if addedByGID[gid] {
+			action = "按文件夹名新建"
+		}
+		fmt.Fprintf(&lines, "\n· %s · %s · %s · %s", gid, cmp.Or(labels[status], status), action, title)
+	}
+	if err := rows.Err(); err != nil || total == 0 {
+		return "", err
+	}
+	return fmt.Sprintf("EhViewer 导出库缺少 %d 本漫画的下载记录，其中 %d 本待整理。%s", total, pending, lines.String()), nil
 }
 
 func importGallery(tx *sql.Tx, gid, source, title string, g *gallery) (bool, error) {
