@@ -17,7 +17,23 @@ export interface TaskResult {
   warnings: string[] | null
 }
 
+export interface PackProgress {
+  all: boolean
+  stage: 'checking' | 'writing' | 'syncing' | 'publishing'
+  group_size: number
+  group_done: number
+  success: number
+  skipped: number
+  failed: number
+  bytes: number
+  elapsed_ms: number
+  rate: number
+  fraction: number
+}
+
 export interface TaskProgress {
+  seq?: number
+  packing?: PackProgress
   task_id: string
   phase: string
   status: 'running' | 'completed' | 'failed'

@@ -20,7 +20,7 @@ import (
 
 func (s *Service) StartPackAll() (string, error) {
 	return s.startTask("packing", func(db *sql.DB, p Paths, report tasks.Report) (tasks.Result, error) {
-		return (packStorage{}).runBatch(db, p, report, nil, true, s.logPackMetrics)
+		return (packStorage{Progress: s.tasks.UpdatePack}).runBatch(db, p, report, nil, true, s.logPackMetrics)
 	})
 }
 
@@ -45,7 +45,7 @@ func allPackGIDs(db *sql.DB) ([]string, error) {
 func (s *Service) StartBatchPack(gids []string) (string, error) {
 	gids = slices.Clone(gids)
 	return s.startTask("packing", func(db *sql.DB, p Paths, report tasks.Report) (tasks.Result, error) {
-		return (packStorage{}).runBatch(db, p, report, gids, false, s.logPackMetrics)
+		return (packStorage{Progress: s.tasks.UpdatePack}).runBatch(db, p, report, gids, false, s.logPackMetrics)
 	})
 }
 
@@ -90,8 +90,15 @@ func (disk packStorage) runBatch(pool *sql.DB, p Paths, report tasks.Report, gid
 	var writers packWriters
 	var ahead []*packJob
 	var plannedWith *cbz.Catalog
+	tracker := packTracker{
+		update: disk.Progress, start: started, sample: started, total: r.Total,
+		state: tasks.PackProgress{All: all, Stage: "checking"},
+	}
 	for i, gid := range gids {
 		report(i+1, r.Total, "正在打包 · "+gid)
+		if disk.Progress != nil {
+			tracker.processed(r)
+		}
 		var job *packJob
 		if len(ahead) > 0 {
 			job, ahead = ahead[0], ahead[1:]
@@ -138,6 +145,9 @@ func (disk packStorage) runBatch(pool *sql.DB, p Paths, report tasks.Report, gid
 					ahead = group[1:]
 					stats.Prefetched += len(ahead)
 				}
+				if disk.Progress != nil {
+					tracker.begin(i, group)
+				}
 				start := time.Now()
 				writers.prepare(group)
 				stats.wait += time.Since(start)
@@ -145,6 +155,9 @@ func (disk packStorage) runBatch(pool *sql.DB, p Paths, report tasks.Report, gid
 		}
 		var result *PackResult
 		if err == nil {
+			if disk.Progress != nil && tracker.state.Stage != "publishing" {
+				tracker.publish(i, len(ahead)+1)
+			}
 			result, err = job.finish(db, p)
 			stats.addWork(i+1, job)
 		}

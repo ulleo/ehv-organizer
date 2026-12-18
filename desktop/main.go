@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/ulleo/ehv-organizer/desktop/internal/library"
+	"github.com/ulleo/ehv-organizer/desktop/internal/tasks"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
@@ -50,6 +51,9 @@ func main() {
 			Handler: application.BundledAssetFileServer(assets),
 		},
 		Mac: application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},
+	})
+	library.OnTaskProgress(books, func(p tasks.Progress) {
+		app.Event.Emit("ehv:task-progress", p)
 	})
 	app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title: "EHV Organizer",

@@ -63,7 +63,7 @@ func imageName(name string) bool {
 	return false
 }
 
-func writeArchive(out io.Writer, book cbz.Book, prior archivePath, result *PackResult, requirePages bool) error {
+func writeArchive(out io.Writer, book cbz.Book, prior archivePath, result *PackResult, requirePages bool, meter *archiveMeter) error {
 	z := zip.NewWriter(out)
 	xml, err := z.Create("ComicInfo.xml")
 	if err != nil {
@@ -72,7 +72,7 @@ func writeArchive(out io.Writer, book cbz.Book, prior archivePath, result *PackR
 	if _, err := xml.Write(book.ComicInfo); err != nil {
 		return err
 	}
-	if err := writePayload(z, book, prior, result, requirePages); err != nil {
+	if err := writePayload(z, book, prior, result, requirePages, meter); err != nil {
 		return err
 	}
 	if result.Pages == 0 {
@@ -81,7 +81,7 @@ func writeArchive(out io.Writer, book cbz.Book, prior archivePath, result *PackR
 	return z.Close()
 }
 
-func writePayload(z *zip.Writer, book cbz.Book, prior archivePath, result *PackResult, requirePages bool) error {
+func writePayload(z *zip.Writer, book cbz.Book, prior archivePath, result *PackResult, requirePages bool, meter *archiveMeter) error {
 	entries, err := os.ReadDir(book.SourcePath)
 	if err != nil && !os.IsNotExist(err) {
 		return err
@@ -99,6 +99,11 @@ func writePayload(z *zip.Writer, book cbz.Book, prior archivePath, result *PackR
 			result.Skipped = append(result.Skipped, "保留元数据文件跳过："+name)
 		case entry.Type().IsRegular():
 			files = append(files, name)
+			if meter != nil {
+				if info, err := entry.Info(); err == nil {
+					meter.size += info.Size()
+				}
+			}
 		}
 	}
 
@@ -113,12 +118,12 @@ func writePayload(z *zip.Writer, book cbz.Book, prior archivePath, result *PackR
 		}
 		defer f.Close()
 		if len(files) == 0 {
-			return rebuildArchive(z, previous, result)
+			return rebuildArchive(z, previous, result, meter)
 		}
 		for _, entry := range previous.File {
 			if !entry.FileInfo().IsDir() && imageName(entry.Name) {
 				result.Skipped = append(result.Skipped, "源目录未找到图片，已沿用旧 CBZ 内容")
-				return rebuildArchive(z, previous, result)
+				return rebuildArchive(z, previous, result, meter)
 			}
 		}
 	}
@@ -149,8 +154,17 @@ func writePayload(z *zip.Writer, book cbz.Book, prior archivePath, result *PackR
 	return nil
 }
 
-func rebuildArchive(z *zip.Writer, previous *zip.Reader, result *PackResult) error {
+func rebuildArchive(z *zip.Writer, previous *zip.Reader, result *PackResult, meter *archiveMeter) error {
 	result.Rebuild = true
+	if meter != nil {
+		// Sidecars from the download directory are ignored when rebuilding.
+		meter.size = 0
+		for _, entry := range previous.File {
+			if !strings.EqualFold(entry.Name, "ComicInfo.xml") {
+				meter.size += int64(entry.UncompressedSize64)
+			}
+		}
+	}
 	for _, entry := range previous.File {
 		if strings.EqualFold(entry.Name, "ComicInfo.xml") {
 			continue

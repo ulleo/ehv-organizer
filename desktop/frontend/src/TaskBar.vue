@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useTasks } from './tasks'
+import PackProgressBar from './PackProgressBar.vue'
 
 const { progress, error, running } = useTasks()!
 </script>
@@ -8,10 +9,12 @@ const { progress, error, running } = useTasks()!
   <section v-if="progress || error" aria-label="后台任务" class="flex shrink-0 items-start gap-3 border-b border-slate-200 bg-white px-7 py-2 text-sm">
     <div class="min-w-0 flex-1">
       <p v-if="error" role="alert" class="text-rose-800">{{ error }}</p>
-      <div v-if="progress?.status === 'running'" role="status" class="flex items-center gap-3 text-teal-800">
-        <progress class="h-2 w-32 shrink-0 accent-teal-700" :value="progress.total ? progress.current : undefined"
+      <PackProgressBar v-if="progress?.status === 'running' && progress.packing"
+                       :pack="progress.packing" :total="progress.total" />
+      <div v-else-if="progress?.status === 'running'" role="status" class="flex items-center gap-3 text-teal-800">
+        <progress class="h-2 w-32 shrink-0 accent-teal-700" :value="progress.total && progress.phase !== 'packing' ? progress.current : undefined"
                   :max="progress.total || 1" aria-label="任务进度" />
-        <span v-if="progress.total" class="tabular-nums">{{ progress.current }} / {{ progress.total }}</span>
+        <span v-if="progress.total && (progress.phase !== 'packing' || progress.current < progress.total)" class="tabular-nums">{{ progress.current }} / {{ progress.total }}</span>
         <span class="truncate">{{ progress.message || '正在准备…' }}</span>
         <span class="ml-auto shrink-0 text-xs text-slate-500">退出前会等待任务完成</span>
       </div>
