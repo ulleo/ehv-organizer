@@ -75,6 +75,14 @@ func (s *Service) Settings() Paths {
 	return s.current
 }
 
+// NetworkSettings is read only when the current library's network panel opens.
+// Keep credentials out of path queries and previews of arbitrary legacy YAML.
+func (s *Service) NetworkSettings() Network {
+	p := s.Settings()
+	p.Network.Cookie = networkCookie(p)
+	return p.Network
+}
+
 func (s *Service) Resume() (*Page, error) {
 	if err := s.lockWrite(); err != nil {
 		// A reloaded WebView can reattach to this worker without reopening
@@ -223,9 +231,9 @@ func (p *Paths) resolve() error {
 }
 
 type Network struct {
-	Cookie string  `yaml:"cookie"`
-	Proxy  string  `yaml:"proxy"`
-	Delay  float64 `yaml:"delay"`
+	Cookie string  `json:"cookie" yaml:"cookie"`
+	Proxy  string  `json:"proxy" yaml:"proxy"`
+	Delay  float64 `json:"delay" yaml:"delay"`
 }
 
 func (s *Service) Preview(config string) (Setup, error) {

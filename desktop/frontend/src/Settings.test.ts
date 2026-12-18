@@ -2,11 +2,11 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, expect, it, vi } from 'vitest'
 import Settings from './Settings.vue'
 
-const { saved, syncTags, reveal, revealLogs, currentPaths } = vi.hoisted(() => ({
-  saved: vi.fn(), syncTags: vi.fn(), reveal: vi.fn(), revealLogs: vi.fn(), currentPaths: vi.fn(),
+const { saved, syncTags, reveal, revealLogs, currentPaths, currentNetwork } = vi.hoisted(() => ({
+  saved: vi.fn(), syncTags: vi.fn(), reveal: vi.fn(), revealLogs: vi.fn(), currentPaths: vi.fn(), currentNetwork: vi.fn(),
 }))
 vi.mock('./settings', () => ({
-  currentPaths, syncTags, reveal, revealLogs,
+  currentPaths, currentNetwork, syncTags, reveal, revealLogs,
   selectPath: async () => '/sample/legacy.yaml',
   preview: async () => ({
     mode: 'import', legacy_config: '/sample/legacy.yaml', legacy_database: '/sample/old.db',
@@ -153,18 +153,92 @@ it('尚未打开工作库时也能查看日志，失败后可重试', async () =
   expect(revealLogs).toHaveBeenCalledTimes(2)
 })
 
-it('网络设置只提交填写的字段，支持明确清除已保存的凭据', async () => {
+it('展开当前网络设置才显示原值，折叠后保留草稿，未改动的字段不回传', async () => {
+  currentNetwork.mockResolvedValue({ cookie: 'sample=abc', proxy: 'http://localhost:7890', delay: 2.25 })
   const panel = mount(Settings, { props: { writable: true } })
   await flushPromises()
   const input = (label: string) => panel.get<HTMLInputElement>('input[aria-label="'+label+'"]')
+  expect(currentNetwork).not.toHaveBeenCalled()
+  const details = panel.get('details')
+  await details.get('summary').trigger('click')
+  await details.trigger('toggle')
+  await flushPromises()
+  expect(input('Cookie').element.type).toBe('text')
+  expect(input('代理地址').element.type).toBe('text')
+  expect(input('Cookie').element.value).toBe('sample=abc')
+  expect(input('代理地址').element.value).toBe('http://localhost:7890')
+  expect(input('请求延迟（秒）').element.value).toBe('2.25')
+  expect(input('请求延迟（秒）').element.validity.stepMismatch).toBe(false)
+  await input('代理地址').setValue('http://localhost:8080')
+  await details.get('summary').trigger('click')
+  await details.get('summary').trigger('click')
+  await details.trigger('toggle')
+  await flushPromises()
+  expect(currentNetwork).toHaveBeenCalledTimes(1)
+  expect(input('代理地址').element.value).toBe('http://localhost:8080')
+  await panel.get('form').trigger('submit')
+  await flushPromises()
+  const submitted = saved.mock.lastCall?.[0]
+  expect(submitted.proxy).toBe('http://localhost:8080')
+  expect(submitted.cookie).toBeUndefined()
+  expect(submitted.delay).toBeUndefined()
+  expect(JSON.stringify(submitted)).not.toContain('sample=abc')
+})
+
+it('点击输入框内的 × 只清空草稿，保存后才提交空值，零延迟可见', async () => {
+  currentNetwork.mockResolvedValue({ cookie: 'sample=abc', proxy: 'http://localhost:7890', delay: 0 })
+  const panel = mount(Settings, { props: { writable: true } })
+  await flushPromises()
+  const input = (label: string) => panel.get<HTMLInputElement>('input[aria-label="'+label+'"]')
+  await panel.get('summary').trigger('click')
+  await panel.get('details').trigger('toggle')
+  await flushPromises()
+  expect(input('请求延迟（秒）').element.value).toBe('0')
+  expect(panel.find('input[type=checkbox]').exists()).toBe(false)
+  const clear = panel.get('button[aria-label="清除 Cookie"]')
+  expect(clear.text()).toBe('×')
+  await clear.trigger('click')
   expect(input('Cookie').element.value).toBe('')
-  expect(input('代理地址').element.value).toBe('')
+  expect(panel.find('button[aria-label="清除 Cookie"]').exists()).toBe(false)
+  expect(saved).not.toHaveBeenCalled()
   await input('请求延迟（秒）').setValue('2.5')
-  await input('清除 Cookie').setValue(true)
   await panel.get('form').trigger('submit')
   await flushPromises()
   const submitted = saved.mock.lastCall?.[0]
   expect(submitted.cookie).toBe('')
   expect(submitted.proxy).toBeUndefined()
   expect(submitted.delay).toBe(2.5)
+})
+
+it('取消清空不会保存，可在清空后直接重新填写', async () => {
+  currentNetwork.mockResolvedValue({ cookie: 'sample', proxy: 'http://localhost:7890', delay: 1 })
+  const panel = mount(Settings, { props: { writable: true } })
+  await flushPromises()
+  await panel.get('summary').trigger('click')
+  await panel.get('details').trigger('toggle')
+  await flushPromises()
+  await panel.get('button[aria-label="清除 代理地址"]').trigger('click')
+  const proxy = panel.get<HTMLInputElement>('[aria-label="代理地址"]')
+  expect(proxy.element.value).toBe('')
+  await proxy.setValue('http://localhost:8080')
+  expect(panel.find('button[aria-label="清除 代理地址"]').exists()).toBe(true)
+  await panel.findAll('button').find(b => b.text() === '取消')!.trigger('click')
+  expect(panel.emitted('cancel')).toHaveLength(1)
+  expect(saved).not.toHaveBeenCalled()
+})
+
+it('切到新建或导入时不带入当前库的凭据', async () => {
+  currentNetwork.mockResolvedValue({ cookie: 'sample=abc', proxy: 'http://localhost:7890', delay: 0 })
+  const panel = mount(Settings, { props: { writable: true } })
+  await flushPromises()
+  await panel.get('summary').trigger('click')
+  await panel.get('details').trigger('toggle')
+  await flushPromises()
+  for (const label of ['新建工作库', '从旧库导入', '打开工作库']) {
+    await panel.findAll('button').find(b => b.text() === label)!.trigger('click')
+    await panel.get('details').trigger('toggle')
+    expect(panel.get<HTMLInputElement>('[aria-label="Cookie"]').element.value).toBe('')
+    expect(panel.get<HTMLInputElement>('[aria-label="代理地址"]').element.value).toBe('')
+  }
+  expect(currentNetwork).toHaveBeenCalledTimes(1)
 })
