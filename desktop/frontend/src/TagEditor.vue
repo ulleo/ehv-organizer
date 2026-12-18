@@ -4,7 +4,7 @@ import { searchTags, tagNamespaces, type TagSuggestion } from './library'
 import type { Editor } from './editor'
 
 const props = defineProps<{ session: Editor }>()
-const { tags, namespace, name, saving, save, addTag, editTag } = props.session
+const { tags, namespace, name, canSave, save, addTag, editTag } = props.session
 
 const namespaces = ref(['artist', 'group', 'cosplayer', 'language', 'character', 'parody', 'male', 'female', 'other', 'tag'])
 async function loadNamespaces() {
@@ -87,7 +87,7 @@ function label(item: TagSuggestion) {
       <span v-for="tag in tags" :key="JSON.stringify([tag.namespace, tag.name])"
             class="inline-flex max-w-full items-center rounded-md bg-slate-100 pl-2 text-xs">
         <span>{{ tag.namespace }}:{{ tag.name }} {{ translation(tag) }}</span>
-        <button :disabled="saving || !tag.id" :class="tag.origin === 'manual' ? 'text-amber-800' : 'text-slate-600'"
+        <button :disabled="!canSave || !tag.id" :class="tag.origin === 'manual' ? 'text-amber-800' : 'text-slate-600'"
                 :aria-label="(tag.origin === 'manual' ? '取消手动 ' : '标为手动 ') + tag.namespace + ':' + tag.name"
                 title="点击切换标签来源，手动标签在拉取时保留" @click="save(tag)">
           {{ tag.origin === 'manual' ? '手动' : '自动' }}

@@ -6,10 +6,12 @@ const api = vi.hoisted(() => ({
   resume: vi.fn(), currentPaths: vi.fn(), configure: vi.fn(), getDetail: vi.fn(), searchManga: vi.fn(),
   loadTree: vi.fn(), startBatchPack: vi.fn(), startPackAll: vi.fn(),
   startScan: vi.fn(), taskProgress: vi.fn(), taskSeen: vi.fn(),
+  getSeries: vi.fn(), saveManga: vi.fn(), packManga: vi.fn(), setTagManual: vi.fn(), setChapter: vi.fn(),
 }))
 vi.mock('./settings', () => api)
 vi.mock('./library', () => api)
 vi.mock('./taskApi', () => api)
+vi.mock('./series', () => api)
 
 const manga = {
   gid: 'ehv:1', status: 'pending', title: '按目录建档', final_title: '', has_token: false,
@@ -23,13 +25,161 @@ const completed = {
   task_id: 'A', phase: 'scanning', status: 'completed',
   result: { total: 2, new: 1, updated: 1, stale_packed: 0, restored_packed: 0, removed: 0, warnings: ['一条扫描提示'] },
 }
-async function click(app: VueWrapper, label: string) {
+function button(app: VueWrapper, label: string) {
   const button = app.findAll('button').find(b => b.text().includes(label))
   expect(button, label).toBeDefined()
-  await button!.trigger('click')
+  return button!
+}
+async function click(app: VueWrapper, label: string) {
+  await button(app, label).trigger('click')
   await flushPromises()
 }
 afterEach(() => { vi.resetAllMocks(); vi.useRealTimers() })
+
+it('扫描中可筛选、搜索并打开详情，禁止写入和切库，完成后刷新当前查询并保留草稿', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const detail = {
+    ...manga, target_folder: '作者', is_special: false, series: [{ id: 1, name: '四季', chapter: '1' }],
+    tags: [{ id: 1, namespace: 'group', name: '甲', origin: 'manual' }],
+  }
+  api.resume.mockResolvedValue(page)
+  api.getDetail.mockResolvedValue(detail)
+  api.searchManga.mockResolvedValue(page)
+  api.startScan.mockResolvedValue('A')
+  api.taskProgress.mockResolvedValueOnce({ task_id: '' })
+    .mockResolvedValueOnce({ ...completed, status: 'running', result: null }).mockResolvedValue(completed)
+  api.taskSeen.mockResolvedValue(true)
+  const app = mount(App)
+  await flushPromises()
+  await click(app, manga.title)
+  await app.get('[aria-label="备注"]').setValue('保留草稿')
+  await app.get('[aria-label="四季章节"]').setValue('2-3')
+  await click(app, '离线扫描')
+  expect(app.get('header').text()).toContain('暂停写入')
+  await click(app, '待整理')
+  await app.get('[aria-label="搜索标题"]').setValue('建档')
+  await app.get('form[role=search]').trigger('submit')
+  await flushPromises()
+  expect(api.searchManga).toHaveBeenLastCalledWith(1, '建档', 'pending')
+  await click(app, manga.title)
+  for (const label of ['离线扫描', '补全标签', '全库打包', '设置', '只读打开', '自动整理', '打包入库', '刷新标签', '保存修改', '手动', '更新章节', '退出系列']) {
+    expect(button(app, label).element.matches(':disabled'), label).toBe(true)
+  }
+  await app.get('[aria-label="四季章节"]').trigger('keydown', { key: 'Enter' })
+  for (const label of ['打包入库', '保存修改', '手动']) await click(app, label)
+  for (const write of [api.saveManga, api.setTagManual, api.packManga, api.setChapter]) expect(write).not.toHaveBeenCalled()
+  api.searchManga.mockClear()
+  api.getDetail.mockResolvedValue({ ...detail, title: '扫描后的标题' })
+  await vi.advanceTimersByTimeAsync(400)
+  expect(api.searchManga).toHaveBeenCalledWith(1, '建档', 'pending')
+  expect(app.get('aside h2').text()).toBe('扫描后的标题')
+  expect(app.get<HTMLTextAreaElement>('[aria-label="备注"]').element.value).toBe('保留草稿')
+  expect(app.get<HTMLInputElement>('[aria-label="四季章节"]').element.value).toBe('2-3')
+  for (const label of ['设置', '打包入库', '保存修改', '手动', '更新章节']) {
+    expect(button(app, label).element.matches(':disabled'), label).toBe(false)
+  }
+  app.unmount()
+})
+
+it('重开后等待任务进度时可浏览，确认没有运行中任务后恢复写入', async () => {
+  let finish!: (progress: { task_id: string }) => void
+  api.resume.mockResolvedValue(page)
+  api.taskProgress.mockReturnValue(new Promise(done => { finish = done }))
+  api.getDetail.mockResolvedValue({ ...manga, target_folder: '作者' })
+  const app = mount(App)
+  await flushPromises()
+  await click(app, manga.title)
+  for (const label of ['打包入库', '离线扫描', '只读打开', '设置']) {
+    expect(button(app, label).element.matches(':disabled'), label).toBe(true)
+  }
+  finish({ task_id: '' })
+  await flushPromises()
+  expect(button(app, '打包入库').element.matches(':disabled')).toBe(false)
+  app.unmount()
+})
+
+it.each([true, false])('单本打包中搜索并查看另一本，保持禁写，完成后刷新当前详情，打包成功 %s', async success => {
+  const first = { ...manga, target_folder: '作者' }
+  const second = { ...first, gid: 'ehv:2', title: '第二本' }
+  let finish!: () => void
+  api.resume.mockResolvedValue(page)
+  api.taskProgress.mockResolvedValue({ task_id: '' })
+  api.getDetail.mockImplementation(async gid => gid === first.gid ? first : second)
+  api.searchManga.mockImplementation(async (_, title) => title ? { ...page, items: [second] } : page)
+  api.packManga.mockReturnValue(new Promise((resolve, reject) => {
+    finish = () => success
+      ? resolve({ path: '作者/首本.cbz', pages: 3, skipped: ['旧件清理失败'] })
+      : reject(new Error('入库路径冲突'))
+  }))
+  const app = mount(App)
+  await flushPromises()
+  await click(app, first.title)
+  await click(app, '打包入库')
+  expect(app.get('aside').text()).toContain('打包中')
+  await app.get('[aria-label="搜索标题"]').setValue('第二')
+  await app.get('form[role=search]').trigger('submit')
+  await flushPromises()
+  await click(app, second.title)
+  await app.get('[aria-label="备注"]').setValue('第二本草稿')
+  for (const label of ['打包入库', '保存修改', '离线扫描', '全库打包', '设置', '只读打开']) {
+    expect(button(app, label).element.matches(':disabled'), label).toBe(true)
+  }
+  await click(app, '打包入库')
+  expect(api.packManga).toHaveBeenCalledTimes(1)
+  expect(api.packManga).toHaveBeenCalledWith(first.gid)
+  api.searchManga.mockClear()
+  api.getDetail.mockResolvedValueOnce({ ...second, title: '第二本刷新后' })
+  finish()
+  await flushPromises()
+  expect(api.searchManga).toHaveBeenCalledWith(1, '第二', '')
+  expect(app.get('aside h2').text()).toBe('第二本刷新后')
+  expect(app.get<HTMLTextAreaElement>('[aria-label="备注"]').element.value).toBe('第二本草稿')
+  expect(button(app, '保存修改').element.matches(':disabled')).toBe(false)
+  expect(button(app, '全库打包').element.matches(':disabled')).toBe(false)
+  const feedback = success ? '旧件清理失败' : '入库路径冲突'
+  expect(app.get('aside').text()).not.toContain(feedback)
+  await click(app, '清除筛选')
+  await click(app, first.title)
+  expect(app.get('aside').text()).toContain(feedback)
+  expect(button(app, '打包入库').element.matches(':disabled')).toBe(false)
+  app.unmount()
+})
+
+it('打包期间可浏览筛选目录、系列和成员，禁止新增系列、修改成员和拖放', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const series = { name: '四季', series_id: 1, children: [{ gid: manga.gid, name: '春' }] }
+  api.resume.mockResolvedValue(page)
+  api.getDetail.mockResolvedValue(manga)
+  api.searchManga.mockResolvedValue(page)
+  api.loadTree.mockResolvedValue([{ name: '作者', children: [series] }])
+  api.getSeries.mockResolvedValue({ ...series, members: [manga] })
+  api.taskProgress.mockResolvedValueOnce({ task_id: 'P', phase: 'packing', status: 'running' })
+    .mockResolvedValue({ task_id: 'P', phase: 'packing', status: 'failed', message: '打包失败' })
+  api.taskSeen.mockResolvedValue(false)
+  const app = mount(App)
+  await flushPromises()
+  await click(app, '目录树')
+  await app.get('[aria-label="搜索目录树"]').setValue('春')
+  await click(app, '作者')
+  await click(app, '全选')
+  for (const label of ['打包整个目录', '整理所选', '新建系列', '加入系列', '识别系列']) {
+    expect(button(app, label).element.matches(':disabled'), label).toBe(true)
+  }
+  await click(app, '四季')
+  expect(api.getSeries).toHaveBeenCalledWith(1)
+  for (const label of ['改名', '删除系列', '移出']) {
+    expect(button(app, label).element.matches(':disabled'), label).toBe(true)
+  }
+  expect(app.get('[data-gid]').attributes('draggable')).toBe('false')
+  await click(app, '查看')
+  expect(app.get('aside h2').text()).toBe(manga.title)
+  await vi.advanceTimersByTimeAsync(400)
+  expect(app.text()).not.toContain('打包失败')
+  expect(api.loadTree).toHaveBeenCalledTimes(2)
+  expect(app.get('[data-gid]').attributes('draggable')).toBe('true')
+  expect(app.get<HTMLInputElement>('[aria-label="搜索目录树"]').element.value).toBe('春')
+  app.unmount()
+})
 
 it('首条进度即完成时只提示一次，刷新名单与打开的详情并保留未保存备注', async () => {
   api.resume.mockResolvedValue(page)

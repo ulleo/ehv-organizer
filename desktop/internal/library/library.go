@@ -44,9 +44,13 @@ type Service struct {
 	identity     os.FileInfo
 	settingsFile string
 	current      Paths
-	mu           sync.Mutex
-	path         string
-	chooseFile   func() (string, error)
+	// writer pins the working copy, including rollback and post-commit
+	// cleanup. When both locks are needed, always acquire writer first.
+	writer     sync.Mutex
+	mu         sync.RWMutex
+	live       bool // validated writer is open, protected by mu
+	path       string
+	chooseFile func() (string, error)
 }
 
 func New(chooseFile func() (string, error)) *Service {
@@ -54,6 +58,9 @@ func New(chooseFile func() (string, error)) *Service {
 }
 
 func (s *Service) Open() (*Page, error) {
+	if s.tasks.Running() {
+		return nil, errRunning
+	}
 	path, err := s.chooseFile()
 	if err != nil {
 		return nil, errors.New("无法打开文件选择窗口，请重试。")
@@ -61,8 +68,10 @@ func (s *Service) Open() (*Page, error) {
 	if path == "" {
 		return nil, nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lockWrite(); err != nil {
+		return nil, err
+	}
+	defer s.unlockWrite()
 	page, err := readPage(path, 1)
 	if err == nil {
 		if err := s.rememberLibrary(s.path); err != nil {
@@ -134,15 +143,57 @@ func openImmutable(path string) (*sql.DB, error) {
 			return nil, unreadable
 		}
 	}
-	filename := filepath.ToSlash(resolved)
-	if filepath.VolumeName(resolved) != "" {
-		filename = "/" + filename
-	}
-	uri := url.URL{Scheme: "file", Path: filename, RawQuery: "mode=ro&immutable=1"}
-	db, err := sql.Open("sqlite", uri.String())
+	db, err := openSQLite(resolved, "mode=ro&immutable=1")
 	if err != nil {
 		return nil, unreadable
 	}
 
 	return db, nil
+}
+
+func openSQLite(path, options string) (*sql.DB, error) {
+	filename := filepath.ToSlash(path)
+	if filepath.VolumeName(path) != "" {
+		filename = "/" + filename
+	}
+	uri := url.URL{Scheme: "file", Path: filename, RawQuery: options}
+	return sql.Open("sqlite", uri.String())
+}
+
+// Keep each response on one committed version, including multi-query reads
+// such as list + counts. Hold mu until Close so a new writer or library
+// switch cannot race an immutable reader. Live reads use a separate
+// connection and SQLite's normal locking, never immutable mode.
+type readView struct {
+	*sql.Tx
+	db *sql.DB
+}
+
+func (v *readView) Close() {
+	v.Rollback()
+	v.db.Close()
+}
+
+func (s *Service) openView() (*readView, error) {
+	db, err := s.openReader()
+	if err != nil {
+		return nil, err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &readView{tx, db}, nil
+}
+
+func (s *Service) openReader() (*sql.DB, error) {
+	if !s.live {
+		return openReadOnly(s.path)
+	}
+	info, err := os.Lstat(s.path)
+	if err != nil || !info.Mode().IsRegular() || !singleLink(s.path, info) || !os.SameFile(s.identity, info) {
+		return nil, errors.New("工作库文件已替换，请重新打开。")
+	}
+	return openSQLite(s.path, "mode=ro&_pragma=busy_timeout(5000)")
 }

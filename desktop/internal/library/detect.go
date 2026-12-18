@@ -38,9 +38,9 @@ type DetectedMember struct {
 }
 
 func (s *Service) DetectSeries(gids []string) (*SeriesPreview, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	db, err := openReadOnly(s.path)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	db, err := s.openView()
 	if err != nil {
 		return nil, err
 	}

@@ -27,36 +27,73 @@ func inTransaction(db *sql.DB, fn func(*sql.Tx) error) error {
 	return tx.Commit()
 }
 
+var errBusy = errors.New("工作库正忙，请等待当前操作完成。")
+
+func (s *Service) reserveWriter() error {
+	if !s.writer.TryLock() {
+		if s.tasks.Running() {
+			return errRunning
+		}
+		return errBusy
+	}
+	if s.tasks.Running() {
+		s.writer.Unlock()
+		return errRunning
+	}
+	if s.stopping {
+		s.writer.Unlock()
+		return errors.New("应用正在退出。")
+	}
+	return nil
+}
+
+func (s *Service) lockWrite() error {
+	if err := s.reserveWriter(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	return nil
+}
+
+func (s *Service) unlockWrite() {
+	s.mu.Unlock()
+	s.writer.Unlock()
+}
+
 // WithWritable keeps the active library fixed through multi-step operations
 // including post-commit cleanup. Callers use the provided paths and connection
 // without re-entering Service. Do not retain them beyond the callback.
 func WithWritable(s *Service, fn func(*sql.DB, Paths) error) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := s.lockWrite(); err != nil {
+		return err
+	}
+	defer s.unlockWrite()
 	return s.withWritable(fn)
 }
 
 func (s *Service) withWritable(fn func(*sql.DB, Paths) error) error {
-	if s.stopping {
-		return errors.New("应用正在退出。")
-	}
-	p := s.current
-	if p.Database == "" || s.identity == nil {
-		return errors.New("当前为只读模式，请先打开工作库。")
-	}
-	file, err := s.checkWorking(p)
-	if err != nil {
-		return err
-	}
-	if !os.SameFile(file, s.identity) {
-		return errors.New("工作库文件已替换，请重新打开。")
-	}
-	db, err := openWritable(p.Database)
+	db, p, err := s.openWorking()
 	if err != nil {
 		return err
 	}
 	defer db.Close()
 	return fn(db, p)
+}
+
+func (s *Service) openWorking() (*sql.DB, Paths, error) {
+	p := s.current
+	if p.Database == "" || s.identity == nil {
+		return nil, p, errors.New("当前为只读模式，请先打开工作库。")
+	}
+	file, err := s.checkWorking(p)
+	if err != nil {
+		return nil, p, err
+	}
+	if !os.SameFile(file, s.identity) {
+		return nil, p, errors.New("工作库文件已替换，请重新打开。")
+	}
+	db, err := openWritable(p.Database)
+	return db, p, err
 }
 
 func (s *Service) checkWorking(p Paths) (os.FileInfo, error) {

@@ -13,9 +13,11 @@ func (s *Service) TaskProgress(id string) (tasks.Progress, error) {
 }
 
 func (s *Service) TaskSeen(id string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.stopping || !s.tasks.Seen(id) {
+	if err := s.lockWrite(); err != nil {
+		return false
+	}
+	defer s.unlockWrite()
+	if !s.tasks.Seen(id) {
 		return false
 	}
 	if s.restoredTask != "" {
@@ -25,35 +27,65 @@ func (s *Service) TaskSeen(id string) bool {
 	return true
 }
 
-// Pin the active working copy before accepting a job. A second start must
-// return immediately, never queue behind a writer and run after it finishes.
+var errRunning = errors.New("已有后台任务正在运行，请等待完成后重试。")
+
+// The worker owns writer from admission through cleanup. Reject writes
+// instead of queuing them against a possibly different library or record.
 func (s *Service) startTask(phase string, work func(*sql.DB, Paths, tasks.Report) (tasks.Result, error)) (string, error) {
-	if !s.mu.TryLock() {
-		return "", errors.New("工作库正忙，请等待当前操作完成。")
+	if err := s.reserveWriter(); err != nil {
+		return "", err
 	}
-	if s.stopping || s.identity == nil {
-		s.mu.Unlock()
+	if s.identity == nil {
+		s.writer.Unlock()
 		return "", errors.New("请先打开可写工作库。")
 	}
 	id, err := s.tasks.Start(phase, func(report tasks.Report) (tasks.Result, error) {
-		defer s.mu.Unlock()
-		var result tasks.Result
-		err := s.withWritable(func(db *sql.DB, p Paths) error {
-			var err error
-			result, err = work(db, p, report)
-			return err
-		})
-		return result, err
+		defer s.writer.Unlock()
+		db, p, err := s.openLiveWriter()
+		if err != nil {
+			return tasks.Result{}, err
+		}
+		defer s.closeLiveWriter(db)
+		return work(db, p, report)
 	})
 	if err != nil {
-		s.mu.Unlock()
+		s.writer.Unlock()
 	}
 	return id, err
+}
+
+// The writer must open the journal first and be the last connection to
+// close, including for imported databases in WAL mode. Drain immutable
+// readers before opening it, and live readers before the final checkpoint.
+func (s *Service) openLiveWriter() (*sql.DB, Paths, error) {
+	db, p, err := s.openWorking()
+	if err != nil {
+		return nil, p, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Keep dirty pages in memory until commit. A cache spill during a large
+	// scan would otherwise keep an exclusive lock for the rest of the scan.
+	if _, err := db.Exec("PRAGMA cache_spill=OFF; SELECT count(*) FROM sqlite_schema"); err != nil {
+		db.Close()
+		return nil, p, err
+	}
+	s.live = true
+	return db, p, nil
+}
+
+func (s *Service) closeLiveWriter(db *sql.DB) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.live = false
+	db.Close()
 }
 
 // Wails waits for ServiceShutdown before terminating the process. The same
 // lock also protects foreground writes and cleanup following a commit.
 func (s *Service) ServiceShutdown() error {
+	s.writer.Lock()
+	defer s.writer.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopping {

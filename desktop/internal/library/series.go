@@ -48,9 +48,9 @@ type SeriesMember struct {
 var missingSeries = errors.New("系列不存在，请刷新目录。")
 
 func (s *Service) ListSeries() ([]SeriesSummary, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	db, err := openReadOnly(s.path)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	db, err := s.openView()
 	if err != nil {
 		return nil, err
 	}
@@ -76,9 +76,9 @@ func (item *SeriesSummary) scan(row interface{ Scan(...any) error }) error {
 }
 
 func (s *Service) Series(id int) (*Series, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	db, err := openReadOnly(s.path)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	db, err := s.openView()
 	if err != nil {
 		return nil, err
 	}

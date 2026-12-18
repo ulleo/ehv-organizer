@@ -6,7 +6,7 @@ import { getSeries, updateSeries, removeMember, deleteSeries, type Series } from
 
 const props = defineProps<{ node: TreeNode; id: number }>()
 const emit = defineEmits<{ select: [gid: string] }>()
-const { refresh, discardChapterDrafts } = useLibraryViews()
+const { refresh, canWrite, discardChapterDrafts } = useLibraryViews()
 const series = ref<Series>()
 const mode = ref<'rename' | 'delete' | 'remove'>()
 const member = ref<Series['members'][number]>()
@@ -28,6 +28,7 @@ async function load() {
 watch(() => props.node, load, { immediate: true })
 
 async function confirm() {
+  if (!canWrite.value || busy.value) return
   busy.value = true
   error.value = ''
   try {
@@ -56,8 +57,8 @@ async function confirm() {
     <p v-if="series.description" class="mt-2 whitespace-pre-wrap wrap-anywhere">{{ series.description }}</p>
     <div class="my-4 flex flex-wrap items-center gap-2">
       <template v-if="!mode">
-        <button class="secondary" @click="name = series.name; mode = 'rename'">改名</button>
-        <button class="text-rose-800 hover:bg-rose-50" @click="mode = 'delete'">删除系列</button>
+        <button class="secondary" :disabled="!canWrite" @click="name = series.name; mode = 'rename'">改名</button>
+        <button class="text-rose-800 hover:bg-rose-50" :disabled="!canWrite" @click="mode = 'delete'">删除系列</button>
       </template>
       <template v-else>
         <input v-if="mode === 'rename'" v-model.trim="name" aria-label="系列名称"
@@ -67,7 +68,7 @@ async function confirm() {
           {{ mode === 'remove' ? '将《' + member?.title + '》移出系列？' : '删除整个系列？漫画和旧包会保留。' }}
         </p>
         <button class="secondary" @click="mode = undefined; error = ''">取消</button>
-        <button class="primary" :disabled="mode === 'rename' && !name" @click="confirm">
+        <button class="primary" :disabled="!canWrite || (mode === 'rename' && !name)" @click="confirm">
           {{ mode === 'rename' ? '保存名称' : mode === 'delete' ? '确认删除' : '确认移出' }}
         </button>
       </template>
@@ -81,7 +82,7 @@ async function confirm() {
         <span class="flex-1 wrap-anywhere">{{ item.title }}</span>
         <button class="shrink-0 text-teal-800" :disabled="!!mode" :aria-label="'查看 ' + item.title"
                 @click="emit('select', item.gid)">查看</button>
-        <button class="shrink-0 text-rose-800" :disabled="!!mode" @click="member = item; mode = 'remove'">移出</button>
+        <button class="shrink-0 text-rose-800" :disabled="!canWrite || !!mode" @click="member = item; mode = 'remove'">移出</button>
       </li>
     </ul>
   </fieldset>

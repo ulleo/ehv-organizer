@@ -54,7 +54,9 @@ async function load(restore = false) {
       <span v-if="page" class="ml-2 truncate border-l border-slate-200 pl-5 text-sm text-slate-500" :title="page.name">
         {{ page.name }}
       </span>
-      <span v-if="page" class="ml-auto shrink-0 rounded-md bg-teal-50 px-2 py-1 text-xs font-medium text-teal-800">{{ page.writable ? '工作库 · 可写' : '只读模式' }}</span>
+      <span v-if="page" class="ml-auto shrink-0 rounded-md bg-teal-50 px-2 py-1 text-xs font-medium text-teal-800">
+        {{ !page.writable ? '只读模式' : running ? '工作库 · 暂停写入' : '工作库 · 可写' }}
+      </span>
       <button v-if="page?.writable" class="primary shrink-0" :disabled="busy || running" @click="start(startScan)">离线扫描</button>
       <FetchTagsButton v-if="page?.writable" :disabled="busy" />
       <button v-if="page?.writable" class="secondary shrink-0" :disabled="busy || running" @click="confirmPack = true">全库打包</button>

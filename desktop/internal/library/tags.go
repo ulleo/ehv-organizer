@@ -13,9 +13,9 @@ type TagDefinition struct {
 }
 
 func (s *Service) TagDefinitions(namespace string) ([]TagDefinition, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	db, err := openReadOnly(s.path)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	db, err := s.openView()
 	if err != nil {
 		return nil, err
 	}
@@ -38,9 +38,9 @@ func (s *Service) TagDefinitions(namespace string) ([]TagDefinition, error) {
 }
 
 func (s *Service) TagNamespaces() ([]string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	db, err := openReadOnly(s.path)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	db, err := s.openView()
 	if err != nil {
 		return nil, err
 	}
@@ -93,9 +93,9 @@ func (s *Service) SearchTags(query, namespace string, limit int) ([]TagSuggestio
 	if query == "" || limit < 1 || limit > 50 {
 		return nil, errors.New("请输入标签名称，候选数须在 1 至 50 之间。")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	db, err := openReadOnly(s.path)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	db, err := s.openView()
 	if err != nil {
 		return nil, err
 	}

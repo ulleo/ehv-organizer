@@ -5,7 +5,7 @@ import { useLibraryViews, type Editor } from './editor'
 import { removeMember, setChapter } from './series'
 
 const props = defineProps<{ gid: string; series: Detail['series'][number]; special: boolean; session: Editor }>()
-const { refresh } = useLibraryViews()
+const { refresh, canWrite } = useLibraryViews()
 const { chapterDrafts } = props.session
 const chapter = computed({
   get: () => chapterDrafts.get(props.series.id) ?? props.series.chapter,
@@ -27,7 +27,7 @@ function onEnter(event: KeyboardEvent) {
 async function submit() {
   const { id } = props.series
   const submitted = chapter.value
-  if (busy.value || (!leaving.value && submitted === props.series.chapter)) return
+  if (!canWrite.value || busy.value || (!leaving.value && submitted === props.series.chapter)) return
   busy.value = true
   error.value = ''
   try {
@@ -44,7 +44,7 @@ async function submit() {
 </script>
 
 <template>
-  <fieldset class="mb-2 min-w-0" :disabled="busy">
+  <fieldset class="mb-2 min-w-0" :disabled="busy || !canWrite">
     <legend class="mb-1">{{ series.name }}</legend>
     <div class="flex flex-wrap items-center gap-1 text-xs">
       <template v-if="!leaving">
