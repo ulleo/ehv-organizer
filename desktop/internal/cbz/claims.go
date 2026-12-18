@@ -4,7 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/ulleo/ehv-organizer/desktop/internal/safepath"
 )
@@ -59,8 +61,37 @@ func (l *Library) indexFolders(folders map[string]claims) {
 			}
 		}
 	}
+	// Check independent directories in parallel on large libraries. Workers
+	// only read the catalog. Combine aliases on this goroutine before returning.
+	type folder struct {
+		dir, key string
+		files    claims
+	}
+	checks := make([]folder, 0, len(folders))
 	for dir, files := range folders {
-		l.indexFolder(dir, files, direct)
+		checks = append(checks, folder{dir: dir, files: files})
+	}
+	check := func(part []folder) {
+		for i := range part {
+			f := &part[i]
+			f.key = l.folderKey(f.dir, f.files, direct)
+		}
+	}
+	if len(checks) < 32 {
+		check(checks)
+	} else {
+		var wg sync.WaitGroup
+		for part := range slices.Chunk(checks, (len(checks)+3)/4) {
+			wg.Go(func() { check(part) })
+		}
+		wg.Wait()
+	}
+	for _, f := range checks {
+		if f.key != "" {
+			l.folders[f.key] = append(l.folders[f.key], f.files)
+		} else {
+			l.indexLeaves(f.files)
+		}
 	}
 }
 
@@ -85,16 +116,18 @@ func (l *Library) physicalFolder(dir string, direct map[string]bool) (string, er
 }
 
 // A redirected leaf can reserve a different filename or directory.
-func (l *Library) indexFolder(dir string, files claims, direct map[string]bool) {
+func (l *Library) folderKey(dir string, files claims, direct map[string]bool) string {
 	physical, err := l.physicalFolder(dir, direct)
 	if err == nil {
 		rel, err := filepath.Rel(l.root, physical)
 		if err == nil && filepath.IsLocal(rel) && plainFolder(physical, files) {
-			key := safepath.Key(physical)
-			l.folders[key] = append(l.folders[key], files)
-			return
+			return safepath.Key(physical)
 		}
 	}
+	return ""
+}
+
+func (l *Library) indexLeaves(files claims) {
 	for _, owners := range files {
 		for gid, name := range owners {
 			if _, dest, err := l.destination(name); err == nil {
