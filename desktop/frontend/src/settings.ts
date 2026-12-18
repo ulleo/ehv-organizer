@@ -1,4 +1,4 @@
-import { Call } from '@wailsio/runtime'
+import { Call } from './bridge'
 import { dialogs, service, type Page } from './library'
 
 export interface Paths {
@@ -33,4 +33,5 @@ export const configure = (setup: Setup): Promise<Page> => Call.ByName(service + 
 export const preview = (path: string): Promise<Setup> => Call.ByName(service + '.Preview', path)
 export const selectPath = (kind: string): Promise<string> => Call.ByName(dialogs + '.Select', kind)
 export const reveal = (path: string): Promise<void> => Call.ByName(dialogs + '.Reveal', path)
+export const revealLogs = (): Promise<void> => Call.ByName(dialogs + '.RevealLogs')
 export const revealPacked = (gid: string): Promise<void> => Call.ByName(dialogs + '.RevealPacked', gid)

@@ -1,6 +1,7 @@
 """Exercise two offline copies. Only switch writers when the last one has exited."""
 from contextlib import closing
 from hashlib import sha256
+import json
 from pathlib import Path
 import shutil
 import sqlite3
@@ -82,6 +83,14 @@ def test_switch_and_restore(tmp_path, monkeypatch):
     # Keep post-switch data separately, including preferences and the whole shelf.
     settings = root / "Library/Application Support" if sys.platform == "darwin" else root
     work = (settings / "EHV Organizer/desktop.yaml", new / "work.db", new / "work-library")
+    # Only the native app enables logging. Check the real WebView-to-Go call
+    # after relaunch, without reading any user profile or sample payload.
+    log = work[0].parent / "logs/activity.jsonl"
+    events = [json.loads(line) for line in log.read_bytes().splitlines()]
+    starts = {e["session"] for e in events if e["event"] == "app_start"}
+    resumes = {e["session"] for e in events if e["event"] == "action"
+               and e["data"]["name"] == "Resume" and e["data"]["outcome"] == "ok"}
+    assert len(starts) == 2 and starts == resumes
     paths = yaml.safe_load(work[0].read_bytes())["paths"]
     assert (Path(paths["database"]), Path(paths["kavita_library"])) == work[1:]
     after = snapshot(*work, root / "after")

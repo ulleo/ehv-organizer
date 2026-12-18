@@ -238,6 +238,31 @@ func galleryLink(t *testing.T, gallery, alias string) {
 	}
 }
 
+func TestNewDownloadLinkStopsLogWrites(t *testing.T) {
+	root := t.TempDir()
+	logs := filepath.Join(root, "logs")
+	p := library.Paths{Database: filepath.Join(root, "work.db"), Download: t.TempDir()}
+	s := library.NewDesktop(nil, filepath.Join(root, "desktop.yaml"))
+	library.EnableDiagnostics(s)
+	if _, err := s.Configure(library.Setup{Mode: "create", Paths: p}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(logs, "activity.jsonl")
+	before := readBytes(t, path)
+	galleryLink(t, logs, filepath.Join(p.Download, "1-book"))
+	d := library.Dialogs{Library: s}
+	d.RecordAction("Tree", "ok", 1)
+	if _, err := s.StartScan(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ServiceShutdown(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readBytes(t, path); string(got) != string(before) {
+		t.Fatal("日志目录成为下载源后仍有写入")
+	}
+}
+
 func TestProtectUnscannedDownloadAliases(t *testing.T) {
 	root := t.TempDir()
 	p := library.Paths{Database: filepath.Join(root, "work.db"), Download: filepath.Join(root, "download")}

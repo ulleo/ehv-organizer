@@ -128,7 +128,11 @@ func (s *Service) checkWorking(p Paths) (os.FileInfo, error) {
 		return nil, err
 	}
 
-	return file, s.protectSources(db, p.Database, p.Kavita, s.settingsFile)
+	if err := s.protectSources(db, p.Database, p.Kavita, s.settingsFile); err != nil {
+		return nil, err
+	}
+	s.prepareLog(p)
+	return file, nil
 }
 
 // A source remains read-only when its catalog is no longer active.
@@ -182,6 +186,7 @@ func (s *Service) protectSources(db *sql.DB, outputs ...string) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	s.activity.protect(sources...)
 	if len(outputs) > 0 {
 		if err := isolate(outputs, sources...); err != nil {
 			return err

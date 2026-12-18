@@ -2,11 +2,11 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, expect, it, vi } from 'vitest'
 import Settings from './Settings.vue'
 
-const { saved, syncTags, reveal, currentPaths } = vi.hoisted(() => ({
-  saved: vi.fn(), syncTags: vi.fn(), reveal: vi.fn(), currentPaths: vi.fn(),
+const { saved, syncTags, reveal, revealLogs, currentPaths } = vi.hoisted(() => ({
+  saved: vi.fn(), syncTags: vi.fn(), reveal: vi.fn(), revealLogs: vi.fn(), currentPaths: vi.fn(),
 }))
 vi.mock('./settings', () => ({
-  currentPaths, syncTags, reveal,
+  currentPaths, syncTags, reveal, revealLogs,
   selectPath: async () => '/sample/legacy.yaml',
   preview: async () => ({
     mode: 'import', legacy_config: '/sample/legacy.yaml', legacy_database: '/sample/old.db',
@@ -121,6 +121,36 @@ it('下载源和书库各自打开对应的根目录', async () => {
   await panel.get('button[aria-label="打开书库目录"]').trigger('click')
   await flushPromises()
   expect(reveal.mock.calls).toEqual([['/sample/downloads'], ['/sample/library']])
+})
+
+it('各设置页都能独立打开日志目录，不提交或清空草稿', async () => {
+  const panel = mount(Settings, { props: { writable: true } })
+  await flushPromises()
+  const button = (label: string) => panel.findAll('button').find(b => b.text() === label)!
+  for (const mode of ['当前设置', '新建工作库', '从旧库导入', '打开工作库']) {
+    await button(mode).trigger('click')
+    await flushPromises()
+    const source = panel.get<HTMLInputElement>('[aria-label="下载源"]')
+    await source.setValue('/sample/draft')
+    await button('打开日志目录').trigger('click')
+    await flushPromises()
+    expect(source.element.value).toBe('/sample/draft')
+  }
+  expect(revealLogs.mock.calls).toEqual([[], [], [], []])
+  expect(saved).not.toHaveBeenCalled()
+})
+
+it('尚未打开工作库时也能查看日志，失败后可重试', async () => {
+  revealLogs.mockRejectedValueOnce(new Error('无法打开日志目录'))
+  const panel = mount(Settings, { props: { writable: false } })
+  const button = panel.findAll('button').find(b => b.text() === '打开日志目录')!
+  await button.trigger('click')
+  await flushPromises()
+  expect(panel.get('[role=alert]').text()).toBe('无法打开日志目录')
+  await button.trigger('click')
+  await flushPromises()
+  expect(panel.find('[role=alert]').exists()).toBe(false)
+  expect(revealLogs).toHaveBeenCalledTimes(2)
 })
 
 it('网络设置只提交填写的字段，支持明确清除已保存的凭据', async () => {

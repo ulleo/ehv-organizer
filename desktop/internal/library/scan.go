@@ -51,6 +51,7 @@ func (s *Service) scanFolders(p Paths, result *tasks.Result) ([]scanFolder, erro
 	// A directory link may point outside the protected download root. Check
 	// it before opening a write transaction and retain the physical location.
 	if len(aliases) > 0 {
+		s.activity.protect(aliases...)
 		if err := isolate([]string{p.Database, p.Database + ".backup", p.Kavita, s.settingsFile}, aliases...); err != nil {
 			return nil, err
 		}

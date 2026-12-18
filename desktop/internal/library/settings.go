@@ -51,6 +51,7 @@ func (s *Service) checkDownloads(p Paths, download string, sources ...string) er
 	if err != nil {
 		return err
 	}
+	s.activity.protect(aliases...)
 	outputs := []string{p.Database, p.Database + ".backup", s.settingsFile, p.Kavita}
 	sources = append(sources, download)
 	if err := isolate(outputs, append(sources, aliases...)...); err != nil {
@@ -85,10 +86,23 @@ func (s *Service) Resume() (*Page, error) {
 	}
 	defer s.unlockWrite()
 	p, err := s.savedPaths()
-	if err != nil || p.Database == "" {
+	if err != nil {
+		s.activity.disable()
 		return nil, err
 	}
-	return s.activate(p, nil, nil)
+	if p.Database == "" {
+		s.prepareLog(p)
+		return nil, nil
+	}
+	page, err := s.activate(p, nil, nil)
+	if err != nil && s.activity != nil {
+		if s.rememberLibrary(p.Database) == nil {
+			s.prepareLog(p)
+		} else {
+			s.activity.disable()
+		}
+	}
+	return page, err
 }
 
 func (s *Service) savedPaths() (Paths, error) {

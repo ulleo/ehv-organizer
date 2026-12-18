@@ -1,4 +1,4 @@
-import { Call } from '@wailsio/runtime'
+import { Call } from './bridge'
 import { service } from './library'
 
 export interface TaskResult {

@@ -35,6 +35,7 @@ type Manga struct {
 }
 
 type Service struct {
+	activity     *activityLog
 	savedSources int
 	restoredTask string
 	downloads    []string
@@ -80,6 +81,13 @@ func (s *Service) Open() (*Page, error) {
 		s.tasks.Restore(tasks.Progress{})
 		s.restoredTask = ""
 		s.path = path
+		if s.activity.directory() != "" {
+			if err := s.rememberLibrary(path); err != nil {
+				s.activity.disable()
+			} else {
+				s.prepareLog(s.current)
+			}
+		}
 		s.current = Paths{}
 		s.identity = nil
 	}
