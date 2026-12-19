@@ -513,6 +513,53 @@ func TestScanPersistsPhysicalRootFromEarlierProfile(t *testing.T) {
 	}
 }
 
+func TestOfflineHistoricalRootSurvivesProfileSave(t *testing.T) {
+	root, download := t.TempDir(), t.TempDir()
+	p := library.Paths{Database: filepath.Join(root, "work.db"), Download: download}
+	scanLibrary(t, p)
+	missing := filepath.Join(root, "unmounted")
+	other := filepath.Join(root, "export.db")
+	yaml := "desktop: true\npaths:\n  database: " + p.Database + "\n  ehviewer_download: " + download +
+		"\nprotected_downloads:\n  - " + download + "\n  - " + filepath.Join(root, "moved") +
+		"\nprotected_sources:\n  - " + download + "\n  - " + missing + "\n  - " + other + "\n"
+	profile := filepath.Join(root, "profile", "desktop.yaml")
+	if err := os.WriteFile(profile, []byte(yaml), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := library.NewDesktop(nil, profile)
+	library.EnableDiagnostics(s)
+	if _, err := s.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Configure(library.Setup{Mode: "save", Paths: p}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(missing, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(other, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	logs := filepath.Join(root, "profile", "logs")
+	path := filepath.Join(logs, "activity.jsonl")
+	before := readBytes(t, path)
+	galleryLink(t, logs, filepath.Join(missing, "1-book"))
+	if err := s.ServiceShutdown(); err != nil {
+		t.Fatal(err)
+	}
+	if string(readBytes(t, path)) != string(before) {
+		t.Error("外置盘重新挂载后仍写入已变成下载源的日志目录")
+	}
+	s = desktop(t, root)
+	if _, err := s.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	p.Kavita = logs
+	if _, err := s.Configure(library.Setup{Mode: "save", Paths: p}); err == nil {
+		t.Fatal("保存设置后遗失了当时离线的历史下载根")
+	}
+}
+
 func retainedPackFile(t *testing.T, dir, ext string, issue error) string {
 	t.Helper()
 	files, err := os.ReadDir(dir)
