@@ -83,20 +83,21 @@ func (h *sourceHistory) restore(saved profile) {
 // original location is mixed with individual galleries in Sources. Keep all
 // paths protected, but do not enumerate the pages of known galleries.
 func (h *sourceHistory) restoreMixedSources(saved profile) {
-	aliases := make(map[string]string)
+	// The spelling saved for a gallery and the target of its download
+	// link can differ even in an ancestor directory. Match by location
+	// while retaining every original name for future protection checks.
+	locations := make(map[string]string, len(saved.Sources))
 	for _, path := range saved.Sources {
-		if resolved := h.rememberPath(path); resolved != path {
-			aliases[path] = resolved
-		}
+		locations[path] = h.rememberPath(path)
 	}
 	candidates := make(map[string]bool)
 	for _, path := range saved.Sources {
 		if _, child := h.sources[filepath.Dir(path)]; child || slices.Contains(h.downloads, path) {
 			continue
 		}
-		candidates[path] = true
+		candidates[locations[path]] = true
 	}
-	for alias, physical := range aliases {
+	for alias, physical := range locations {
 		if _, child := h.sources[filepath.Dir(alias)]; child {
 			delete(candidates, physical)
 		}
@@ -107,13 +108,20 @@ func (h *sourceHistory) restoreMixedSources(saved profile) {
 		if db, err := openReadOnly(saved.Paths.Database); err == nil {
 			defer db.Close()
 			_ = visitSources(db, func(path string) {
+				if len(candidates) == 0 {
+					return
+				}
+				loc, known := locations[path]
+				if !known {
+					loc, _ = safepath.ResolveExisting(path)
+				}
 				delete(candidates, path)
-				delete(candidates, aliases[path])
+				delete(candidates, loc)
 			})
 		}
 	}
 	for _, path := range saved.Sources {
-		if !candidates[path] {
+		if !candidates[locations[path]] {
 			continue
 		}
 		info, err := os.Stat(path)
