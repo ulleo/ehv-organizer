@@ -1,5 +1,6 @@
 import { computed, inject, onUnmounted, provide, reactive, ref, type ComputedRef, type InjectionKey } from 'vue'
 import { getDetail, saveManga, setTagManual, type Detail, type Editable, type MangaEdit, type Tag, type TagKey, type TagSuggestion } from './library'
+import * as series from './series'
 import { createSinglePack, useTasks } from './tasks'
 
 const keys = ['is_special', 'title', 'title_japanese', 'final_title', 'sub_title', 'category', 'language', 'notes', 'status'] as const
@@ -68,6 +69,55 @@ function applyTags(original: Tag[], edits: TagChanges) {
   return [...result.values()]
 }
 
+function createChapterDrafts(gid: string) {
+  const drafts = reactive(new Map<number, { value: string; saving: boolean }>())
+
+  function input(membership: () => Detail['series'][number]) {
+    return computed({
+      get() {
+        const { id, chapter } = membership()
+        return drafts.get(id)?.value ?? chapter
+      },
+      set(value: string) {
+        const { id, chapter } = membership()
+        const draft = drafts.get(id)
+        // While saving, even returning to the old chapter is a new edit.
+        if (draft?.saving) draft.value = value
+        else if (value === chapter) drafts.delete(id)
+        else drafts.set(id, { value, saving: false })
+      },
+    })
+  }
+
+  function receive(memberships: Detail['series']) {
+    for (const [id, draft] of drafts) {
+      const current = memberships.find(s => s.id === id)
+      if (!current || (!draft.saving && current.chapter === draft.value)) drafts.delete(id)
+    }
+  }
+
+  async function save(id: number, refresh: () => Promise<void>) {
+    const draft = drafts.get(id)
+    if (!draft || draft.saving) return
+    const submitted = draft.value
+    draft.saving = true
+    try {
+      await series.setChapter(id, gid, submitted)
+      await refresh()
+      if (drafts.get(id) === draft && draft.value === submitted) drafts.delete(id)
+    } finally {
+      draft.saving = false
+    }
+  }
+
+  function discard(id?: number) {
+    if (id === undefined) drafts.clear()
+    else drafts.delete(id)
+  }
+
+  return { input, receive, save, discard, hasDraft: computed(() => drafts.size > 0) }
+}
+
 function createEditor(gid: string, canWrite: ComputedRef<boolean>, changed: () => void) {
   const item = ref<Detail>()
   const form = ref<Editable>()
@@ -79,8 +129,7 @@ function createEditor(gid: string, canWrite: ComputedRef<boolean>, changed: () =
   const namespace = ref('')
   // The general tag field uses the empty key. Inline fields keep independent drafts.
   const tagInputs = reactive(new Map<string, string>())
-  // Chapters are saved separately from the manga fields and tags.
-  const chapterDrafts = reactive(new Map<number, string>())
+  const chapters = createChapterDrafts(gid)
   const submitting = ref<TagChanges>(new Map())
   const edits = ref<TagChanges>(new Map())
   const baselineTags = computed(() => applyTags(item.value?.tags ?? [], submitting.value))
@@ -100,10 +149,7 @@ function createEditor(gid: string, canWrite: ComputedRef<boolean>, changed: () =
     }
     // A membership change can invalidate even an unsaved special flag.
     if (!next.series.length) fields.is_special = false
-    for (const [id, chapter] of chapterDrafts) {
-      const series = next.series.find(s => s.id === id)
-      if (!series || series.chapter === chapter) chapterDrafts.delete(id)
-    }
+    chapters.receive(next.series)
     form.value = fields
     item.value = next
   }
@@ -151,14 +197,14 @@ function createEditor(gid: string, canWrite: ComputedRef<boolean>, changed: () =
   ))
   const dirty = computed(() => edits.value.size > 0 || Object.keys(changes.value).length > 0)
   // The tag input and chapter numbers are drafts too, but are not part of saveManga.
-  const hasDraft = computed(() => dirty.value || tagInputs.size > 0 || chapterDrafts.size > 0)
+  const hasDraft = computed(() => dirty.value || tagInputs.size > 0 || chapters.hasDraft.value)
 
   function discard() {
     if (saving.value || !item.value) return
     // Start from the latest confirmed state, including background and separate updates.
     form.value = { ...item.value }
     edits.value.clear()
-    chapterDrafts.clear()
+    chapters.discard()
     tagInputs.clear()
     namespace.value = feedback.value = ''
     editing.value = false
@@ -198,7 +244,7 @@ function createEditor(gid: string, canWrite: ComputedRef<boolean>, changed: () =
     }
   }
 
-  return { item, form, load, error, editing, saving, canSave, save, discard, dirty, hasDraft, feedback, tags, editTag, addTag, namespace, tagInputs, chapterDrafts }
+  return { item, form, load, error, editing, saving, canSave, save, discard, dirty, hasDraft, feedback, tags, editTag, addTag, namespace, tagInputs, chapters }
 }
 
 export type Editor = ReturnType<typeof createEditor>
@@ -207,7 +253,9 @@ const viewsKey: InjectionKey<{
   canWrite: ComputedRef<boolean>
   singlePack: ReturnType<typeof createSinglePack>
   editor: (gid: string) => Editor
-  discardChapterDrafts: (seriesId: number, gid?: string) => void
+  saveChapter: (id: number, gid: string) => Promise<void>
+  removeMember: typeof series.removeMember
+  deleteSeries: typeof series.deleteSeries
   refresh: () => Promise<void>
   registerTree: (load: () => Promise<void>) => void
 }> = Symbol('library')
@@ -232,15 +280,34 @@ export function provideLibraryViews(writable: boolean, reloadPage: () => Promise
   }
 
   function releaseIfClean(gid: string, session: Editor) {
-    if (session === active?.session || session.saving.value || session.hasDraft.value) return
+    if (drafts.get(gid) !== session || session === active?.session || session.saving.value || session.hasDraft.value) return
     drafts.delete(gid)
   }
 
-  function discardChapterDrafts(seriesId: number, gid?: string) {
-    for (const [key, session] of drafts) {
-      if (gid !== undefined && key !== gid) continue
-      if (session.chapterDrafts.delete(seriesId)) releaseIfClean(key, session)
+  async function saveChapter(id: number, gid: string) {
+    const session = drafts.get(gid)
+    if (!session) return
+    await session.chapters.save(id, refresh)
+    releaseIfClean(gid, session)
+  }
+
+  async function removeMember(id: number, gid: string) {
+    await series.removeMember(id, gid)
+    const session = drafts.get(gid)
+    if (session) {
+      session.chapters.discard(id)
+      releaseIfClean(gid, session)
     }
+    await refresh()
+  }
+
+  async function deleteSeries(id: number) {
+    await series.deleteSeries(id)
+    for (const [gid, session] of drafts) {
+      session.chapters.discard(id)
+      releaseIfClean(gid, session)
+    }
+    await refresh()
   }
 
   function editor(gid: string) {
@@ -259,7 +326,7 @@ export function provideLibraryViews(writable: boolean, reloadPage: () => Promise
     return session
   }
 
-  const views = { writable, canWrite, singlePack, editor, discardChapterDrafts, registerTree, refresh: () => refresh() }
+  const views = { writable, canWrite, singlePack, editor, saveChapter, removeMember, deleteSeries, registerTree, refresh: () => refresh() }
   provide(viewsKey, views)
   return views
 }

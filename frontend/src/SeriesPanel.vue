@@ -2,11 +2,11 @@
 import { ref, watch } from 'vue'
 import { useLibraryViews } from './editor'
 import type { TreeNode } from './library'
-import { getSeries, updateSeries, removeMember, deleteSeries, type Series } from './series'
+import { getSeries, updateSeries, type Series } from './series'
 
 const props = defineProps<{ node: TreeNode; id: number }>()
 const emit = defineEmits<{ select: [gid: string] }>()
-const { refresh, canWrite, discardChapterDrafts } = useLibraryViews()
+const { refresh, canWrite, removeMember, deleteSeries } = useLibraryViews()
 const series = ref<Series>()
 const mode = ref<'rename' | 'delete' | 'remove'>()
 const member = ref<Series['members'][number]>()
@@ -32,17 +32,15 @@ async function confirm() {
   busy.value = true
   error.value = ''
   try {
-    if (mode.value === 'rename') await updateSeries(props.id, name.value)
-    if (mode.value === 'remove' && member.value) {
+    if (mode.value === 'rename') {
+      await updateSeries(props.id, name.value)
+      await refresh()
+    } else if (mode.value === 'remove' && member.value) {
       await removeMember(props.id, member.value.gid)
-      discardChapterDrafts(props.id, member.value.gid)
-    }
-    if (mode.value === 'delete') {
+    } else if (mode.value === 'delete') {
       await deleteSeries(props.id)
-      discardChapterDrafts(props.id)
     }
     mode.value = undefined
-    await refresh()
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '修改系列失败，请重试。'
   } finally {

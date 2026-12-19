@@ -17,6 +17,7 @@ defineEmits<{ close: []; locate: []; searchTag: [tag: Tag] }>()
 const { writable, editor } = useLibraryViews()
 const session = editor(props.gid)
 const { item, form, load, error, editing, saving, canSave, save, discard, dirty, hasDraft, feedback, tagInputs } = session
+const { hasDraft: hasChapterDraft } = session.chapters
 const fields = {
   title: '原标题', title_japanese: '日文标题', final_title: '整理后标题',
   sub_title: '子标题', category: '分类', language: '语言',
@@ -161,7 +162,7 @@ onMounted(load)
     <footer v-if="item && writable" class="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-slate-100 px-3 py-2">
       <span v-if="feedback || (hasDraft && !saving)" role="status"
             class="mr-auto text-xs text-slate-600">{{ feedback }} {{ dirty && !saving ? '有未保存修改' : '' }}
-        <span v-if="session.chapterDrafts.size" class="text-amber-800">章节编号待更新</span>
+        <span v-if="hasChapterDraft" class="text-amber-800">章节编号待更新</span>
         <span v-if="tagInputs.size" class="text-amber-800">标签尚未添加</span>
       </span>
       <FetchTagsButton :gids="[gid]" :disabled="saving" />

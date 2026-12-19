@@ -1,19 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import type { Detail } from './library'
 import { useLibraryViews, type Editor } from './editor'
-import { removeMember, setChapter } from './series'
 
 const props = defineProps<{ gid: string; series: Detail['series'][number]; special: boolean; session: Editor }>()
-const { refresh, canWrite } = useLibraryViews()
-const { chapterDrafts } = props.session
-const chapter = computed({
-  get: () => chapterDrafts.get(props.series.id) ?? props.series.chapter,
-  set(value: string) {
-    if (value === props.series.chapter) chapterDrafts.delete(props.series.id)
-    else chapterDrafts.set(props.series.id, value)
-  },
-})
+const { canWrite, saveChapter, removeMember } = useLibraryViews()
+const chapter = props.session.chapters.input(() => props.series)
 const error = ref('')
 const leaving = ref(false)
 const busy = ref(false)
@@ -26,15 +18,12 @@ function onEnter(event: KeyboardEvent) {
 
 async function submit() {
   const { id } = props.series
-  const submitted = chapter.value
-  if (!canWrite.value || busy.value || (!leaving.value && submitted === props.series.chapter)) return
+  if (!canWrite.value || busy.value || (!leaving.value && chapter.value === props.series.chapter)) return
   busy.value = true
   error.value = ''
   try {
     if (leaving.value) await removeMember(id, props.gid)
-    else await setChapter(id, props.gid, submitted)
-    await refresh()
-    if (leaving.value || chapterDrafts.get(id) === submitted) chapterDrafts.delete(id)
+    else await saveChapter(id, props.gid)
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '修改系列失败，请重试。'
   } finally {
