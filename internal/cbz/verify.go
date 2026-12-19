@@ -26,6 +26,11 @@ func (l *Library) VerifyMetadata(b Book) error {
 	return l.verify(b, false)
 }
 
+func (b Book) MatchesPath(path string) bool {
+	recorded := safepath.Key(slash(path))
+	return slices.ContainsFunc(b.Candidates, func(candidate string) bool { return safepath.Key(candidate) == recorded })
+}
+
 func (l *Library) verify(b Book, checkPages bool) error {
 	missing := errors.New("CBZ 不存在")
 	if b.PackedPath == "" {
@@ -41,8 +46,7 @@ func (l *Library) verify(b Book, checkPages bool) error {
 		}
 		return err
 	}
-	recorded := safepath.Key(slash(b.PackedPath))
-	if !slices.ContainsFunc(b.Candidates, func(candidate string) bool { return safepath.Key(candidate) == recorded }) {
+	if !b.MatchesPath(b.PackedPath) {
 		return errors.New("CBZ 路径与当前整理结果不一致")
 	}
 	z, err := zip.OpenReader(dest)

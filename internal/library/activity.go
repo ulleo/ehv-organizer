@@ -35,7 +35,7 @@ func buildID() string {
 var actions = strings.Fields(`
 	Open Search SearchByTag Detail VisitGallery Tree TagNamespaces SearchTags SetTagManual SaveManga
 	Pack Organize MoveToTag MoveManga StartOrganize StartFetchTags StartBatchPack
-	StartPackAll StartScan StartDeepScan ConfirmSource TaskProgress TaskSeen CreateSeries ListSeries AddSeriesMembers
+	StartPackAll StartScan StartDeepScan StartTargetScan ConfirmSource TaskProgress TaskSeen CreateSeries ListSeries AddSeriesMembers
 	Series UpdateSeries RemoveSeriesMember DeleteSeries ReorderSeries DetectSeries
 	ApplyDetectedSeries Resume Settings SyncTags Configure.create Configure.import
 	Configure.open Configure.save Preview Select Reveal RevealLogs RevealPacked
@@ -102,7 +102,7 @@ func (s *Service) observeTask(phase string, report tasks.Report, run func(tasks.
 		outcome = "not_found"
 	case err != nil:
 		outcome = taskFailure(err)
-	case r.Failed > 0 || r.SourceConflicts > 0 || len(r.Errors) > 0:
+	case r.Review > 0 || r.Failed > 0 || r.SourceConflicts > 0 || len(r.Errors) > 0:
 		outcome = "partial"
 	}
 	end := map[string]any{
@@ -112,7 +112,7 @@ func (s *Service) observeTask(phase string, report tasks.Report, run func(tasks.
 		"stale": r.StalePacked, "restored": r.RestoredPacked, "conflicts": r.SourceConflicts,
 		"errors": len(r.Errors), "warnings": len(r.Warnings),
 	}
-	if phase == string(quickScan) || phase == string(deepScan) {
+	if phase == targetScanPhase || phase == string(quickScan) || phase == string(deepScan) {
 		end["verified"] = r.Verified
 	}
 	l.record("task_end", end)

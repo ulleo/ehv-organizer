@@ -39,6 +39,10 @@ func (s *Service) startTask(phase string, work func(*sql.DB, Paths, tasks.Report
 		s.writer.Unlock()
 		return "", errors.New("请先打开可写工作库。")
 	}
+	if phase == targetScanPhase && s.current.Kavita == "" {
+		s.writer.Unlock()
+		return "", errors.New("请先在设置中选择目标书库。")
+	}
 	id, err := s.tasks.Start(phase, func(report tasks.Report) (tasks.Result, error) {
 		defer s.writer.Unlock()
 		return s.observeTask(phase, report, func(report tasks.Report) (tasks.Result, error) {
