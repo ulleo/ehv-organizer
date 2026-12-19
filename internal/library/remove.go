@@ -89,11 +89,17 @@ func inspectRemoval(tx *sql.Tx, p Paths, gid string) (*removalPlan, error) {
 		return nil, fmt.Errorf("无法找到登记的 CBZ，请核对文件和书库 %w", err)
 	}
 	a := archivePath{d.PackedPath, path, info}
+	if err := checkCandidate(tx, a); err != nil {
+		return nil, err
+	}
 	f, z, err := a.openOwned(gid, false)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	if _, _, err := readTargetDescription(z); err != nil {
+		return nil, err
+	}
 	r := Removal{GID: gid, Title: cmp.Or(d.FinalTitle, d.Title, "未命名"), Root: root, Path: path}
 	plan := &removalPlan{Removal: r, archive: a, source: d.SourcePath}
 	plan.sourceDigest, plan.Warning = removalRisk(tx, lib, d, z)
