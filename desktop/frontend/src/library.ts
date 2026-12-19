@@ -62,6 +62,7 @@ export function visitGallery(gid: string): Promise<void> {
 export interface TreeNode {
   name: string
   search_titles?: string[]
+  search_tags?: string[]
   status: Manga['status'] | ''
   series_id?: number
   gid?: string

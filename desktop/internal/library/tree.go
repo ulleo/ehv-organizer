@@ -14,6 +14,7 @@ type TreeNode struct {
 	numbered     bool
 	Name         string      `json:"name"`
 	SearchTitles []string    `json:"search_titles,omitempty"`
+	SearchTags   []string    `json:"search_tags,omitempty"`
 	Status       string      `json:"status"`
 	GID          string      `json:"gid,omitempty"`
 	Ambiguous    bool        `json:"ambiguous,omitempty"`
@@ -72,27 +73,40 @@ func authorFolder(tags []Tag) string {
 	return "_unknown"
 }
 
-func readAuthors(db sqliteReader) (map[string][]Tag, error) {
-	rows, err := db.Query(`SELECT t.manga_gid,d.namespace,d.name
-       FROM tags t JOIN tag_definitions d ON d.id=t.tag_def_id
-       WHERE d.namespace IN ('artist','cosplayer','group') ORDER BY t.id`)
+type treeTags struct {
+	authors []Tag
+	names   []string
+}
+
+func readTreeTags(db sqliteReader) (map[string]treeTags, error) {
+	rows, err := db.Query(`SELECT t.manga_gid,d.namespace,d.name,coalesce(d.display_name,'')
+       FROM tags t JOIN tag_definitions d ON d.id=t.tag_def_id ORDER BY t.id`)
 	if err != nil {
 		return nil, unsupported
 	}
 	defer rows.Close()
-	authors := make(map[string][]Tag)
+	tags := make(map[string]treeTags)
 	for rows.Next() {
 		var gid string
 		var tag Tag
-		if err := rows.Scan(&gid, &tag.Namespace, &tag.Name); err != nil {
+		if err := rows.Scan(&gid, &tag.Namespace, &tag.Name, &tag.DisplayName); err != nil {
 			return nil, unsupported
 		}
-		authors[gid] = append(authors[gid], tag)
+		entry := tags[gid]
+		if slices.Contains(folderNamespaces, tag.Namespace) {
+			entry.authors = append(entry.authors, tag)
+		}
+		for _, value := range []string{tag.Name, tag.DisplayName} {
+			if name := tagSearchText(value); name != "" && !slices.Contains(entry.names, name) {
+				entry.names = append(entry.names, name)
+			}
+		}
+		tags[gid] = entry
 	}
 	if rows.Err() != nil {
 		return nil, unreadable
 	}
-	return authors, nil
+	return tags, nil
 }
 
 func (s *Service) Tree() ([]*TreeNode, error) {
@@ -104,7 +118,7 @@ func (s *Service) Tree() ([]*TreeNode, error) {
 	}
 	defer db.Close()
 
-	authors, err := readAuthors(db)
+	tags, err := readTreeTags(db)
 	if err != nil {
 		return nil, err
 	}
@@ -140,6 +154,7 @@ func (s *Service) Tree() ([]*TreeNode, error) {
 			return nil, unsupported
 		}
 		node.Name = cmp.Or(final, title)
+		node.SearchTags = tags[node.GID].names
 		// Series labels can replace the display name, so collect other titles after formatting each leaf.
 		addLeaf := func(parent, leaf *TreeNode) {
 			for _, value := range []string{title, japanese, final, subtitle} {
@@ -153,10 +168,10 @@ func (s *Service) Tree() ([]*TreeNode, error) {
 			addLeaf(pending, &node)
 			continue
 		}
-		tags := authors[node.GID]
-		node.Ambiguous = len(tags) > 1 && folder != "" && folder != "_unknown" && folder != "多作者"
+		authors := tags[node.GID].authors
+		node.Ambiguous = len(authors) > 1 && folder != "" && folder != "_unknown" && folder != "多作者"
 		if folder == "" {
-			folder = authorFolder(tags)
+			folder = authorFolder(authors)
 		}
 		dir := folderFor(folder)
 		if folder == "_unknown" || len(memberships[node.GID]) == 0 {

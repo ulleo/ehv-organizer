@@ -14,19 +14,17 @@ const props = defineProps<{
   expandPath?: TreeNode[]
 }>()
 const emit = defineEmits<{ select: [node: TreeNode] }>()
-const expanded = ref(false)
+const expansion = ref<'manual' | 'gid'>()
+const expanded = computed(() => !!expansion.value)
 const count = computed(() => directorySize(props.node))
 if (!props.node.gid) {
   watch(() => props.expandPath, path => {
-    if (path?.includes(props.node)) expanded.value = true
+    if (path?.includes(props.node)) expansion.value = 'manual'
   }, { immediate: true })
-  // Only undo expansion caused by the GID filter, leaving already open folders alone.
-  watch(() => props.matches?.gidPath.has(props.node), (show, _, onCleanup) => {
-    if (!show || expanded.value) return
-    expanded.value = true
-    onCleanup(() => {
-      if (!props.expandPath?.includes(props.node)) expanded.value = false
-    })
+  // Locating a book makes even a temporary GID expansion permanent.
+  watch(() => props.matches?.gidPath.has(props.node), show => {
+    if (show && !expanded.value) expansion.value = 'gid'
+    if (!show && expansion.value === 'gid') expansion.value = undefined
   }, { immediate: true })
 }
 const visible = computed(() => !props.matches || props.matches.visible.has(props.node))
@@ -39,7 +37,7 @@ const children = computed(() => {
 })
 
 function select() {
-  if (!props.node.gid) expanded.value = !expanded.value
+  if (!props.node.gid) expansion.value = expanded.value ? undefined : 'manual'
   emit('select', props.node)
 }
 </script>
