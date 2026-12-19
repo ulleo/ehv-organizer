@@ -1,6 +1,13 @@
 import { Call } from './bridge'
 import { service } from './library'
 
+export interface SourceCandidate {
+  gid: string
+  source_path: string
+  reason: string
+  fingerprint: string
+}
+
 export interface TaskResult {
   total: number
   success: number
@@ -18,6 +25,7 @@ export interface TaskResult {
   unverified?: number
   review?: number
   source_conflicts?: number
+  source_candidates?: SourceCandidate[]
   errors: string[] | null
   warnings: string[] | null
 }
@@ -56,5 +64,6 @@ export const startPackAll = (): Promise<string> => Call.ByName(service + '.Start
 export const startScan = (): Promise<string> => Call.ByName(service + '.StartScan')
 export const startTargetScan = (): Promise<string> => Call.ByName(service + '.StartTargetScan')
 export const startDeepScan = (): Promise<string> => Call.ByName(service + '.StartDeepScan')
+export const confirmSource = (candidate: SourceCandidate): Promise<void> => Call.ByName(service + '.ConfirmSource', candidate)
 export const taskProgress = (id: string): Promise<TaskProgress> => Call.ByName(service + '.TaskProgress', id)
 export const taskSeen = (id: string): Promise<boolean> => Call.ByName(service + '.TaskSeen', id)

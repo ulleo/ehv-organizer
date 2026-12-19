@@ -71,7 +71,7 @@ async function load(restore = false) {
       <button class="secondary shrink-0" :class="{ 'ml-auto': !page }" :disabled="busy || running" @click="settings = true">设置</button>
     </header>
 
-    <TaskBar />
+    <TaskBar @connected="browser?.refresh()" />
     <p v-if="error" role="alert" class="bg-rose-50 px-7 py-3 text-center text-sm text-rose-800">{{ error }}</p>
     <LibraryBrowser v-if="page" ref="browser" :key="generation" :initial="page" />
 

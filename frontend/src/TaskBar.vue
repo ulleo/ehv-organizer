@@ -2,7 +2,9 @@
 import { computed } from 'vue'
 import { useTasks } from './tasks'
 import PackProgressBar from './PackProgressBar.vue'
+import SourceCandidates from './SourceCandidates.vue'
 
+defineEmits<{ connected: [] }>()
 const { progress, error, running } = useTasks()!
 const scanLabel = computed(() => {
   if (progress.value?.phase === 'scanning') return '离线扫描'
@@ -51,6 +53,8 @@ const scanLabel = computed(() => {
             · 因来源冲突跳过 {{ progress.result.source_conflicts }} 本，展开提示查看目录
           </strong>
         </p>
+        <SourceCandidates v-if="progress.result.source_candidates?.length" :candidates="progress.result.source_candidates"
+                          :disabled="running" @connected="$emit('connected')" />
         <details v-if="progress.result.errors?.length" class="mt-1 text-rose-800">
           <summary class="cursor-pointer">查看 {{ progress.result.errors.length }} 条失败原因</summary>
           <ul class="max-h-24 overflow-auto text-xs leading-5 wrap-anywhere">
