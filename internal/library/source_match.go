@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 
 	"github.com/ulleo/ehv-organizer/internal/cbz"
 	"github.com/ulleo/ehv-organizer/internal/tasks"
@@ -94,11 +95,52 @@ func reconnectSource(tx *sql.Tx, lib *cbz.Library, folder scanFolder, path strin
 		}
 	}
 	if err != nil {
+		if digest != "" {
+			result.SourceCandidates = append(result.SourceCandidates, tasks.SourceCandidate{GID: folder.gid, SourcePath: folder.path, Fingerprint: digest, Reason: err.Error()})
+		}
 		result.Warnings = append(result.Warnings, fmt.Sprintf("%s · %s：%v，未接回来源。", folder.gid, folder.path, err))
 		return nil
 	}
-	_, err = tx.Exec("UPDATE manga SET source_path=?,updated_at=? WHERE gid=? AND source_path=''", folder.path, timestamp(), folder.gid)
 	result.Updated++
 	result.Total++
-	return err
+	return attachSource(tx, folder)
+}
+
+func attachSource(tx *sql.Tx, folder scanFolder) error {
+	res, err := tx.Exec("UPDATE manga SET source_path=?,updated_at=? WHERE gid=? AND source_path=''", folder.path, timestamp(), folder.gid)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return errors.New("来源已变化，请重新扫描。")
+	}
+	return nil
+}
+
+// Never take a path supplied by the desktop as authority. Repeat discovery
+// and the file comparison under the same write lock used by the scan.
+func (s *Service) ConfirmSource(candidate tasks.SourceCandidate) error {
+	return Write(s, func(tx *sql.Tx, p Paths) error {
+		stale := errors.New("来源候选已失效或有冲突，请重新扫描并核对。")
+		progress, _ := s.TaskProgress("")
+		if progress.Result == nil || !slices.Contains(progress.Result.SourceCandidates, candidate) {
+			return stale
+		}
+		var result tasks.Result
+		folders, err := s.scanFolders(p, &result)
+		if err != nil {
+			return err
+		}
+		folders, _ = skipConflicts(folders, &result)
+		for _, folder := range folders {
+			if folder.gid == candidate.GID && folder.path == candidate.SourcePath {
+				digest, err := sourceFingerprint(folder.path)
+				if err != nil || digest != candidate.Fingerprint {
+					return stale
+				}
+				return attachSource(tx, folder)
+			}
+		}
+		return stale
+	})
 }

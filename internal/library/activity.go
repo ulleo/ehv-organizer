@@ -35,7 +35,7 @@ func buildID() string {
 var actions = strings.Fields(`
 	Open Search SearchByTag Detail VisitGallery Tree TagNamespaces SearchTags SetTagManual SaveManga
 	Pack Organize MoveToTag MoveManga StartOrganize StartFetchTags StartBatchPack
-	StartPackAll StartScan StartDeepScan TaskProgress TaskSeen CreateSeries ListSeries AddSeriesMembers
+	StartPackAll StartScan StartDeepScan ConfirmSource TaskProgress TaskSeen CreateSeries ListSeries AddSeriesMembers
 	Series UpdateSeries RemoveSeriesMember DeleteSeries ReorderSeries DetectSeries
 	ApplyDetectedSeries Resume Settings SyncTags Configure.create Configure.import
 	Configure.open Configure.save Preview Select Reveal RevealLogs RevealPacked
