@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/ulleo/ehv-organizer/internal/cbz"
@@ -68,7 +69,7 @@ func (file targetCandidate) process(tx *sql.Tx, lib *cbz.Library, result *tasks.
 	var update targetUpdate
 	err := file.problem
 	if err == nil {
-		update, err = file.verify(tx, lib)
+		update, err = file.verify(tx, lib, result.Unverified == 0)
 	}
 	if err != nil {
 		var dbErr *sqlite.Error
@@ -111,7 +112,7 @@ func (file targetCandidate) process(tx *sql.Tx, lib *cbz.Library, result *tasks.
 	return nil
 }
 
-func (file targetCandidate) verify(tx *sql.Tx, lib *cbz.Library) (targetUpdate, error) {
+func (file targetCandidate) verify(tx *sql.Tx, lib *cbz.Library, complete bool) (targetUpdate, error) {
 	var update targetUpdate
 	dest, err := lib.Resolve(file.gid, file.rel)
 	if err != nil {
@@ -162,6 +163,9 @@ func (file targetCandidate) verify(tx *sql.Tx, lib *cbz.Library) (targetUpdate, 
 		return update, err
 	}
 	if !update.new && targetKey(book.PackedPath) != targetKey(file.rel) {
+		if !complete {
+			return update, errors.New("书库仍有未核验范围，暂不能确认移动")
+		}
 		if root != lib.Root() || previous == "" {
 			return update, errors.New("缺少原书库的内容核验记录，无法确认移动")
 		}
@@ -172,6 +176,14 @@ func (file targetCandidate) verify(tx *sql.Tx, lib *cbz.Library) (targetUpdate, 
 		book, err = cbz.Load(tx, file.gid)
 		if err != nil {
 			return update, err
+		}
+		if len(book.Candidates) == 0 {
+			return update, errors.New("新分组名称不合规范")
+		}
+		group, _, _ := strings.Cut(targetKey(book.Candidates[0]), "/")
+		actual, _, _ := strings.Cut(targetKey(file.rel), "/")
+		if group != actual {
+			return update, errors.New("新分组名称不合规范")
 		}
 	}
 	if !book.MatchesPath(file.rel) || !bytes.Equal(book.ComicInfo, raw) {
@@ -205,6 +217,9 @@ func (file targetCandidate) followMove(tx *sql.Tx, lib *cbz.Library, book cbz.Bo
 	old, err := lib.Resolve(file.gid, book.PackedPath)
 	if err != nil {
 		return err
+	}
+	if old != filepath.Join(lib.Root(), strings.ReplaceAll(book.PackedPath, "\\", "/")) {
+		return errors.New("原登记路径有链接重定向，无法确认移动")
 	}
 	if _, err := os.Lstat(old); !os.IsNotExist(err) {
 		return errors.New("无法确认原位置已空：" + book.PackedPath)
