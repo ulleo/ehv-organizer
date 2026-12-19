@@ -3,6 +3,7 @@ package trash
 import (
 	"errors"
 	"fmt"
+	"os"
 	"runtime"
 	"sync/atomic"
 	"syscall"
@@ -50,8 +51,11 @@ func Move(path string) (string, error) {
 
 	var item *shellItem
 	hr, _, _ := createItem.Call(uintptr(unsafe.Pointer(name)), 0, uintptr(unsafe.Pointer(&iidItem)), uintptr(unsafe.Pointer(&item)))
-	if hr != 0 {
+	if int32(hr) < 0 {
 		return "", shellError(hr)
+	}
+	if item == nil {
+		return "", errors.New("Windows 未返回目标文件")
 	}
 	defer syscall.SyscallN(item.vt.Release, uintptr(unsafe.Pointer(item)))
 
@@ -64,8 +68,11 @@ func Move(path string) (string, error) {
 	var op *operation
 	const inprocServer = 1
 	hr, _, _ = createOperation.Call(uintptr(unsafe.Pointer(&fileOperation)), 0, inprocServer, uintptr(unsafe.Pointer(&iidOperation)), uintptr(unsafe.Pointer(&op)))
-	if hr != 0 {
+	if int32(hr) < 0 {
 		return "", shellError(hr)
+	}
+	if op == nil {
+		return "", errors.New("Windows 无法建立回收操作")
 	}
 	defer syscall.SyscallN(op.vt.Release, uintptr(unsafe.Pointer(op)))
 
@@ -77,33 +84,38 @@ func Move(path string) (string, error) {
 		noConfirmation  = 0x10
 	)
 	hr, _, _ = syscall.SyscallN(op.vt.SetOperationFlags, uintptr(unsafe.Pointer(op)), recycleOnDelete|earlyFailure|noErrorUI|silent|noConfirmation)
-	if hr != 0 {
+	if int32(hr) < 0 {
 		return "", shellError(hr)
 	}
 	hr, _, _ = syscall.SyscallN(op.vt.DeleteItem, uintptr(unsafe.Pointer(op)), uintptr(unsafe.Pointer(item)), uintptr(unsafe.Pointer(sink)))
-	if hr != 0 {
+	if int32(hr) < 0 {
 		return "", shellError(hr)
 	}
 	hr, _, _ = syscall.SyscallN(op.vt.PerformOperations, uintptr(unsafe.Pointer(op)))
 	if sink.unsupported && sink.destination == "" {
 		return "", ErrUnsupported
 	}
-	if hr != 0 {
+	if int32(hr) < 0 {
 		return sink.destination, shellError(hr)
 	}
 	var aborted int32
 	hr, _, _ = syscall.SyscallN(op.vt.GetAnyOperationsAborted, uintptr(unsafe.Pointer(op)), uintptr(unsafe.Pointer(&aborted)))
-	if hr != 0 {
+	if int32(hr) < 0 {
 		return sink.destination, shellError(hr)
 	}
 	if aborted != 0 {
 		return sink.destination, errors.New("系统已取消回收")
 	}
-	if sink.status != 0 {
+	// PostDeleteItem may return COPYENGINE_S_DONT_PROCESS_CHILDREN
+	// (0x00270008) after a successful recycle. HRESULT is a signed LONG.
+	if int32(sink.status) < 0 {
 		return sink.destination, shellError(sink.status)
 	}
 	if sink.destination == "" {
 		return "", errors.New("系统未确认回收站位置")
+	}
+	if info, err := os.Lstat(sink.destination); err != nil || !info.Mode().IsRegular() {
+		return sink.destination, errors.New("无法确认回收站中的文件")
 	}
 	return sink.destination, nil
 }
@@ -149,7 +161,7 @@ func afterDelete(s *progressSink, _ uintptr, _ *shellItem, status uintptr, dest 
 		var path *uint16
 		const fileSystemPath = 0x80058000 // SIGDN_FILESYSPATH
 		hr, _, _ := syscall.SyscallN(dest.vt.GetDisplayName, uintptr(unsafe.Pointer(dest)), fileSystemPath, uintptr(unsafe.Pointer(&path)))
-		if hr == 0 && path != nil {
+		if int32(hr) >= 0 && path != nil {
 			s.destination = windows.UTF16PtrToString(path)
 			windows.CoTaskMemFree(unsafe.Pointer(path))
 		}
