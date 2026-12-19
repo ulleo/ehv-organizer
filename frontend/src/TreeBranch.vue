@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { states } from './status'
 import type { TreeNode } from './library'
 import { directorySize, type TreeRows } from './tree'
+import UiIcon from './UiIcon.vue'
 
 const props = defineProps<{
   node: TreeNode
@@ -22,28 +23,28 @@ const children = computed(() => props.rows.children(props.node, !!props.peek))
 
 <template>
   <li v-show="visible || (revealFolders && (folder || node.series_id))">
-    <button class="branch hover:bg-slate-50" :class="{ 'bg-teal-50 text-teal-900': selected === node, 'opacity-60': !visible }"
+    <button class="branch hover:bg-slate-50" :class="{ 'opacity-60': !visible }"
             :aria-current="selected === node" :aria-expanded="node.children?.length ? expanded : undefined"
             :draggable="movable && !!node.gid" :data-gid="node.gid"
             :data-folder="folder" :data-series="node.series_id"
             :title="node.name" @click="emit('select', node)">
-      <svg v-if="!node.gid" :class="{ 'rotate-90': expanded, invisible: !node.children?.length }" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"
-           class="shrink-0 text-slate-500">
-        <path d="M6 4l4 4-4 4" stroke="currentColor" fill="none" stroke-width="1.8" />
-      </svg>
-      <span v-if="node.series_id" class="shrink-0 text-xs text-teal-700">系列</span>
-      <span class="truncate" :class="{ 'font-semibold': !node.gid }">
+      <UiIcon v-if="!node.gid" name="next" class="size-4 text-slate-500"
+              :class="{ 'rotate-90': expanded, invisible: !node.children?.length }" />
+      <span v-if="node.series_id" class="shrink-0 text-xs font-medium text-teal-700">系列</span>
+      <UiIcon v-else-if="!node.gid" name="folder" class="size-4"
+              :class="expanded || selected === node ? 'text-teal-700' : 'text-slate-500'" />
+      <span class="min-w-0 truncate text-left" :class="node.gid ? 'grow basis-16' : 'font-semibold'">
         {{ node.name === '_unknown' && !node.gid ? '未分组' : node.name }}
       </span>
-      <span v-if="node.gid && rows.matchesGid(node)" class="shrink-0 font-mono text-xs text-teal-700">{{ node.gid }}</span>
+      <span v-if="node.gid && rows.matchesGid(node)" class="max-w-full font-mono text-xs text-teal-700 wrap-anywhere">{{ node.gid }}</span>
       <span v-if="node.ambiguous" class="shrink-0 text-xs text-amber-800">多作者</span>
       <span v-if="node.is_special" class="shrink-0 text-xs text-violet-800">特典</span>
-      <span v-if="node.status" class="ml-auto shrink-0 rounded-md px-2 py-1 text-xs" :class="states[node.status]?.color">
+      <span v-if="node.status" class="ml-auto shrink-0 rounded-md px-1.5 py-0.5 text-xs" :class="states[node.status]?.color">
         {{ states[node.status]?.label || node.status }}
       </span>
-      <span v-if="!node.gid" class="shrink-0 text-xs tabular-nums text-slate-500" :class="{ 'ml-auto': !node.status }">{{ count }} 本</span>
+      <span v-if="!node.gid" class="min-w-9 shrink-0 text-right text-xs tabular-nums text-slate-500" :class="{ 'ml-auto': !node.status }">{{ count }} 本</span>
     </button>
-    <ul v-if="children?.length" class="ml-4 border-l border-slate-200 pl-2">
+    <ul v-if="children?.length" class="ml-3.5 border-l border-slate-200 pl-1">
       <TreeBranch v-for="child in children" :key="child.gid || child.series_id" :node="child"
                   :rows="rows" :reveal-folders="revealFolders"
                   :movable="movable" :selected="selected" @select="emit('select', $event)" />
@@ -52,15 +53,25 @@ const children = computed(() => props.rows.children(props.node, !!props.peek))
 </template>
 
 <style scoped>
+button.branch {
+  display: flex;
+  justify-content: start;
+  width: 100%;
+  min-height: 2.25rem;
+  padding: 0.375rem;
+  gap: 0.125rem 0.375rem;
+}
+button.branch[data-gid] {
+  flex-wrap: wrap;
+}
+button.branch[aria-current="true"] {
+  background: var(--color-teal-50);
+  color: var(--color-teal-900);
+  box-shadow: inset 3px 0 var(--color-teal-700);
+}
 button.branch[data-drop-target] {
   opacity: 1;
   background: var(--color-teal-50);
   outline: 2px solid var(--color-teal-600);
-}
-button.branch {
-  justify-content: start;
-  width: 100%;
-  padding-inline: 0.625rem;
-  min-height: 2.5rem;
 }
 </style>

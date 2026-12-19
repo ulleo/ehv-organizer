@@ -1,6 +1,7 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, expect, it, vi } from 'vitest'
 import App from './App.vue'
+import './test/dialog'
 
 const api = vi.hoisted(() => ({
   resume: vi.fn(), currentPaths: vi.fn(), configure: vi.fn(), getDetail: vi.fn(), searchManga: vi.fn(),
@@ -148,8 +149,6 @@ it('扫描中可筛选、搜索并打开详情，禁止写入和切库，完成�
 })
 
 it('深度校验需单独确认，校验中可浏览，结果区分扫描和待重打数，下次离线扫描仍直接启动', async () => {
-  HTMLDialogElement.prototype.showModal ??= function () { this.open = true }
-  HTMLDialogElement.prototype.close ??= function () { this.open = false }
   const deep = { task_id: 'D', phase: 'deep_scanning' }
   api.resume.mockResolvedValue(page)
   api.getDetail.mockResolvedValue(manga)
@@ -162,7 +161,10 @@ it('深度校验需单独确认，校验中可浏览，结果区分扫描和待�
   api.taskSeen.mockResolvedValue(true)
   const app = mount(App)
   await flushPromises()
+  await click(app, '更多工具')
+  expect(button(app, '更多工具').attributes('aria-expanded')).toBe('true')
   await click(app, '深度校验')
+  expect(button(app, '更多工具').attributes('aria-expanded')).toBe('false')
   const dialog = app.get('dialog[open]')
   for (const text of ['离线扫描', '逐页校验', 'CRC', '耗时较长', '待重打', '不会修改']) {
     expect(dialog.text()).toContain(text)
@@ -170,6 +172,8 @@ it('深度校验需单独确认，校验中可浏览，结果区分扫描和待�
   await click(app, '取消')
   expect(app.find('dialog[open]').exists()).toBe(false)
   expect(api.startDeepScan).not.toHaveBeenCalled()
+  await click(app, '更多工具')
+  expect(button(app, '深度校验').isVisible()).toBe(true)
   await click(app, '深度校验')
   await click(app, '开始校验')
   expect(app.find('dialog[open]').exists()).toBe(false)
@@ -542,6 +546,8 @@ it('全库打包从点击开始到结束都不能进入编辑，其他作品仍�
   await click(app, manga.title)
   await click(app, '全库打包')
   await click(app, '开始打包')
+  expect(api.startPackAll).toHaveBeenCalledOnce()
+  expect(api.startDeepScan).not.toHaveBeenCalled()
   await expectEditPaused(app)
   started('P')
   await flushPromises()
@@ -576,7 +582,7 @@ it('全库打包先确认，完成后分开报告失败和警告，保留未保�
   await click(app, '编辑')
   await app.get('textarea[aria-label="备注"]').setValue('未提交')
   await click(app, '全库打包')
-  expect(app.get('[role=dialog]').text()).toContain('全部已分组')
+  expect(app.get('dialog[open]').text()).toContain('全部已分组漫画，不受当前筛选影响')
   await click(app, '取消')
   expect(app.find('[aria-label="后台任务"]').exists()).toBe(false)
   await click(app, '全库打包')

@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { configure, currentNetwork, currentPaths, preview, reveal, revealLogs, selectPath, syncTags, type NetworkSettings, type Paths, type Setup, type TagSyncResult } from './settings'
+import UiIcon from './UiIcon.vue'
 import type { Page } from './library'
 
 const props = defineProps<{ writable: boolean }>()
@@ -62,7 +63,10 @@ function change(mode: Setup['mode']) {
   error.value = ''
 }
 
+const dialog = ref<HTMLDialogElement>()
+onBeforeUnmount(() => dialog.value?.close())
 onMounted(() => {
+  dialog.value?.showModal()
   if (current.value) run(async () => {
     setup.value.paths = await currentPaths()
     savedTranslations.value = setup.value.paths.translations
@@ -125,12 +129,15 @@ function submit() {
 </script>
 
 <template>
-  <section role="dialog" aria-modal="true" aria-labelledby="settings-heading"
-           class="fixed inset-0 z-40 grid place-items-center bg-slate-950/30 p-5">
-    <form class="flex max-h-full w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-xl" @submit.prevent="submit">
+  <dialog ref="dialog" role="dialog" aria-labelledby="settings-heading" @cancel.prevent="!busy && emit('cancel')"
+          class="m-auto w-full max-w-2xl rounded-2xl bg-white text-slate-800 shadow-xl backdrop:bg-slate-950/30">
+    <form class="flex max-h-[calc(100dvh-3rem)] flex-col overflow-hidden" @submit.prevent="submit">
+      <h2 id="settings-heading" class="flex shrink-0 items-center gap-2 border-b border-slate-200 px-6 py-3 text-lg font-semibold">
+        <UiIcon name="settings" class="size-5 text-teal-700" />
+        {{ current ? '整理库设置' : writable ? '切换工作库' : '选择工作库' }}
+      </h2>
       <div :key="current ? 'settings' : 'choose'" class="min-h-0 overflow-auto">
-        <fieldset :disabled="busy" class="min-w-0 space-y-4 px-6 py-5 [@media(max-height:600px)]:space-y-3 [@media(max-height:600px)]:py-4">
-          <h2 id="settings-heading" class="text-xl font-semibold">{{ current ? '整理库设置' : writable ? '切换工作库' : '选择工作库' }}</h2>
+        <fieldset :disabled="busy" class="min-w-0 space-y-4 px-6 py-5 [@media(max-height:600px)]:space-y-2 [@media(max-height:600px)]:py-3">
           <div v-if="!current" class="flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1">
             <button v-for="(title, mode) in actions" :key="mode" type="button" class="grow"
                     :aria-pressed="setup.mode === mode"
@@ -173,7 +180,7 @@ function submit() {
             </template>
             <div v-for="[key, title, kind, hint] of rows" :key="key" class="field max-sm:flex-wrap max-sm:justify-end">
               <span>{{ title }}</span>
-              <input v-model="setup.paths[key]" class="max-sm:basis-[calc(100%_-_5.5rem)]" :aria-label="title" :placeholder="hint">
+              <input v-model="setup.paths[key]" class="max-sm:basis-[calc(100%_-_5.5rem)]" :title="setup.paths[key]" :aria-label="title" :placeholder="hint">
               <button type="button" class="secondary shrink-0" :aria-label="'选择' + title" @click="choose(key, kind)">选择</button>
               <button v-if="kind === 'directory'" type="button" class="secondary shrink-0" :disabled="!setup.paths[key]"
                       :aria-label="'打开' + title + '目录'" :title="'打开' + title + '目录'" @click="run(() => reveal(setup.paths[key]))">打开</button>
@@ -216,15 +223,15 @@ function submit() {
         </fieldset>
       </div>
       <p v-if="error" role="alert" class="max-h-24 shrink-0 overflow-auto break-words px-6 pb-3 text-sm text-rose-700">{{ error }}</p>
-      <footer class="flex shrink-0 flex-wrap justify-end gap-3 border-t border-slate-100 px-6 py-3">
-        <button type="button" class="mr-auto text-slate-500 hover:text-teal-700" :disabled="busy"
+      <footer class="flex shrink-0 flex-wrap justify-end gap-3 border-t border-slate-200 bg-slate-50 px-6 py-3">
+        <button type="button" class="mr-auto text-slate-600 hover:text-teal-700" :disabled="busy"
                 title="日志仅保存在本机，记录操作名称、结果和耗时，不记录搜索词、路径、标题或凭据。" @click="run(revealLogs)">打开日志目录</button>
         <button v-if="writable && !current" type="button" class="secondary" :disabled="busy" @click="change('save')">返回设置</button>
         <button v-else type="button" class="secondary" :disabled="busy" @click="emit('cancel')">取消</button>
         <button type="submit" class="primary" :disabled="busy">{{ busy && !syncing ? '处理中…' : submitLabel }}</button>
       </footer>
     </form>
-  </section>
+  </dialog>
 </template>
 
 <style scoped>
@@ -237,5 +244,5 @@ details:not([open]) > summary { margin-bottom: 0; }
 .clear-input {
   @apply absolute right-1 top-1/2 size-7 -translate-y-1/2 rounded-full p-0 text-lg leading-none text-slate-500 hover:bg-slate-100 hover:text-slate-800;
 }
-input:not([type=checkbox]) { @apply min-w-0 grow rounded-lg border border-slate-300 px-3 py-2 outline-teal-700 read-only:bg-slate-100; }
+input:not([type=checkbox]) { @apply min-w-0 grow rounded-lg border border-slate-300 px-3 py-1.5 outline-teal-700 read-only:bg-slate-100; }
 </style>

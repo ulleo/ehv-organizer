@@ -18,6 +18,7 @@ import SeriesPanel from './SeriesPanel.vue'
 import DirectoryPanel from './DirectoryPanel.vue'
 import MangaDetail from './MangaDetail.vue'
 import TreeBranch from './TreeBranch.vue'
+import UiIcon from './UiIcon.vue'
 import { useLibraryViews } from './editor'
 import { states } from './status'
 
@@ -25,6 +26,7 @@ const props = defineProps<{ focusGid?: string }>()
 const emit = defineEmits<{ searchTag: [tag: Tag] }>()
 const filters = defineModel<TreeFilters>('filters', { required: true })
 const { roots, selected, rows, select, locate, replace, folderOf } = useTreeNavigation(filters)
+const directoryCount = computed(() => rows.filtered ? roots.value?.filter(rows.visible).length : roots.value?.length)
 const tree = ref<HTMLElement>()
 const width = ref(lastWidth)
 
@@ -153,13 +155,22 @@ onUnmounted(endDrag)
 
 <template>
   <nav ref="tree" id="library-tree" aria-label="漫画目录树" :style="{ width: width + '%' }"
-       class="min-w-0 shrink-0 overflow-auto rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
-    <p v-if="error" role="alert" class="text-sm text-rose-800">{{ error }} <button class="secondary" @click="load">重试</button></p>
-    <p v-else-if="!roots" role="status" class="text-sm text-slate-600">正在读取目录…</p>
-    <p v-if="moveError" role="alert" class="sticky top-0 z-10 bg-white p-2 text-sm text-rose-800">{{ moveError }}</p>
-    <p v-if="moveNotice" role="status" class="sticky top-0 z-10 bg-white p-2 text-sm text-teal-800 wrap-anywhere">{{ moveNotice }}</p>
+       class="min-w-0 shrink-0 overflow-auto scroll-pt-12 rounded-xl border border-slate-200 bg-white text-sm">
+    <div class="sticky top-0 z-10 border-b border-slate-200 bg-white px-4 py-2.5">
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="font-semibold">漫画目录</h2>
+        <span v-if="roots && !error" class="text-xs tabular-nums text-slate-500">
+          {{ rows.filtered ? '匹配' : '共' }} {{ directoryCount }} 个目录
+        </span>
+      </div>
+      <p v-if="moveError || moveNotice" :role="moveError ? 'alert' : 'status'"
+         class="mt-2 max-h-15 overflow-auto text-xs leading-5 wrap-anywhere"
+         :class="moveError ? 'text-rose-800' : 'text-teal-800'">{{ moveError || moveNotice }}</p>
+    </div>
+    <p v-if="error" role="alert" class="p-3 text-rose-800 wrap-anywhere">{{ error }} <button class="secondary" @click="load">重试</button></p>
+    <p v-else-if="!roots" role="status" class="p-3 text-slate-600">正在读取目录…</p>
     <p v-if="roots && !error && rows.empty" role="status" class="p-3 text-center text-sm text-slate-600">没有匹配的目录或漫画</p>
-    <ul v-if="roots && !error" @dragstart="beginDrag" @dragend="endDrag"
+    <ul v-if="roots && !error" class="p-2" @dragstart="beginDrag" @dragend="endDrag"
         @dragover="dragOver" @dragleave="highlight()" @drop.prevent="drop">
       <TreeBranch v-for="node in roots" :key="node.name" :movable="movable" :node="node" :selected="selected"
                   :rows="rows" :reveal-folders="revealFolders"
@@ -178,12 +189,17 @@ onUnmounted(endDrag)
   </div>
   <MangaDetail v-if="selected?.gid" :key="selected.gid" class="flex-1" :gid="selected.gid" locate
                @locate="showManga(selected.gid)" @search-tag="emit('searchTag', $event)" @close="selected = undefined" />
-  <section v-else class="min-w-0 flex-1 overflow-auto rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+  <section v-else :key="selected?.series_id ?? selected?.name"
+           class="min-w-0 flex-1 overflow-auto rounded-xl border border-slate-200 bg-white p-4 wrap-anywhere">
     <template v-if="selected">
-      <span class="text-sm text-slate-600">{{ selected.series_id ? '系列' : '目录' }}</span>
-      <h2 class="mt-2 text-xl font-semibold wrap-anywhere">{{ selected.name === '_unknown' ? '未分组' : selected.name }}</h2>
-      <DirectoryPanel v-if="!selected.series_id" :key="selected.name" :node="selected" />
-      <SeriesPanel v-else-if="writable" :key="selected.series_id" :node="selected" :id="selected.series_id" @select="showManga" />
+      <h2 class="flex items-start gap-2 text-lg font-semibold">
+        <span class="mt-1 shrink-0 rounded-md bg-teal-50 px-2 py-0.5 text-xs font-medium text-teal-800">
+          {{ selected.series_id ? '系列' : '目录' }}
+        </span>
+        <span class="wrap-anywhere">{{ selected.name === '_unknown' ? '未分组' : selected.name }}</span>
+      </h2>
+      <DirectoryPanel v-if="!selected.series_id" :node="selected" />
+      <SeriesPanel v-else-if="writable" :node="selected" :id="selected.series_id" @select="showManga" />
       <template v-else>
         <p class="mt-3 flex items-center gap-3 text-sm text-slate-600">
           {{ selected.children?.length ? selected.children.length + ' 本' : '暂无成员' }}
@@ -196,6 +212,10 @@ onUnmounted(endDrag)
                 @click="member.gid && showManga(member.gid)">{{ member.name }}</button>
       </template>
     </template>
-    <p v-else class="mt-20 text-center text-sm text-slate-500">在左侧选择目录或漫画，查看详情</p>
+    <div v-else class="flex min-h-full flex-col items-center justify-center gap-2 text-center text-sm text-slate-600">
+      <UiIcon name="folder" class="mb-1 size-12 rounded-xl bg-teal-50 p-2.5 text-teal-700" />
+      <h2 class="text-base font-semibold text-slate-800">从左侧选择目录、系列或漫画</h2>
+      <p>{{ writable ? '选择目录可批量整理，选择漫画可编辑详情。' : '选择后可在这里查看详情。' }}</p>
+    </div>
   </section>
 </template>

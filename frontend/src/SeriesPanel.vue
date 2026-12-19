@@ -73,8 +73,8 @@ async function confirm() {
     </div>
     <p v-if="!series.members.length" class="text-slate-500">暂无成员</p>
     <ul>
-      <li v-for="item in series.members" :key="item.gid" class="flex items-center gap-3 border-t border-slate-100 py-2">
-        <span class="shrink-0 text-xs" :class="item.is_special ? 'text-violet-800' : 'text-slate-600'">
+      <li v-for="item in series.members" :key="item.gid" class="flex items-center gap-2 border-t border-slate-100 py-2">
+        <span class="max-w-1/4 shrink-0 text-xs wrap-anywhere" :class="item.is_special ? 'text-violet-800' : 'text-slate-600'">
           {{ item.is_special ? (item.sp || '特典') : item.chapter ? 'Ch.' + item.chapter : '未编号' }}
         </span>
         <span class="flex-1 wrap-anywhere">{{ item.title }}</span>
