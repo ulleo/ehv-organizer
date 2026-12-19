@@ -177,7 +177,7 @@ test('在跨目录系列中改名、移出成员，取消删除后可再次确�
   expect(view.text()).not.toContain('四时')
 })
 
-test.each([['移出', '确认移出'], ['删除系列', '确认删除']])('系列面板%s后，重新关联不会带回已解除关系的草稿', async (action, confirm) => {
+test.each([['移出', '确认移出'], ['删除系列', '确认删除']])('系列面板%s失败保留草稿，成功后重新关联不带回旧草稿', async (action, confirm) => {
   const members = ['春', '夏'].map((title, index) => ({
     gid: 'ehv:' + (index + 1), title, chapter: '1', is_special: false, sp: '', sort_order: index,
   }))
@@ -201,6 +201,15 @@ test.each([['移出', '确认移出'], ['删除系列', '确认删除']])('系�
   await click(view, '夏')
   await click(view, '编辑')
   await input(view, '四季章节').setValue('3')
+  await click(view, '四季')
+  const write = action === '移出' ? series.removeMember : series.deleteSeries
+  vi.mocked(write).mockRejectedValueOnce(new Error('修改失败'))
+  await click(view, action)
+  await click(view, confirm)
+  expect(view.text()).toContain('修改失败')
+  await click(view, '四季')
+  await click(view, '春')
+  expect(input(view, '四季章节').element.value).toBe('2')
   await click(view, '四季')
   await click(view, action)
   await click(view, confirm)
@@ -240,6 +249,7 @@ test('章节草稿按作品和系列保留，保存备注不提交章节，输�
   expect(input(view, '合集章节').element.value).toBe('')
   await input(view, '备注').setValue('备注草稿')
   await click(view, '保存修改')
+  expect(library.saveManga).toHaveBeenLastCalledWith(manga.gid, { notes: '备注草稿' })
   expect(view.text()).toContain('章节需单独更新')
   expect(input(view, '四季章节').element.value).toBe('2-3')
   await input(view, '四季章节').trigger('keydown', { key: 'Enter', isComposing: true })
@@ -252,6 +262,55 @@ test('章节草稿按作品和系列保留，保存备注不提交章节，输�
   await view.vm.refresh()
   expect(input(view, '四季章节').element.value).toBe('4')
   expect(input(view, '合集章节').element.value).toBe('')
+})
+
+test.each(['1', '3'])('提交章节后重开详情，保存期间新输入的 %s 在刷新后仍可继续编辑', async chapter => {
+  const current = { ...manga, series: [{ id: 42, name: '四季', chapter: '1' }] }
+  vi.mocked(library.searchManga).mockResolvedValue(initial)
+  vi.mocked(library.getDetail).mockImplementation(async () => structuredClone(current))
+  let finish!: () => void
+  vi.mocked(series.setChapter).mockImplementationOnce(async (_, __, submitted) => {
+    await new Promise<void>(resolve => { finish = resolve })
+    current.series[0].chapter = submitted
+  })
+  const view = mount(LibraryBrowser, { props: { initial } })
+  await click(view, '春')
+  await click(view, '编辑')
+  await input(view, '四季章节').setValue('2')
+  await click(view, '更新章节')
+  await click(view, '关闭详情')
+  await click(view, '春')
+  await input(view, '四季章节').setValue(chapter)
+  await view.vm.refresh()
+  finish()
+  await flushPromises()
+  expect(input(view, '四季章节').element.value).toBe(chapter)
+  expect(view.text()).toContain('章节编号待更新')
+  await click(view, '放弃修改')
+  await click(view, '编辑')
+  expect(input(view, '四季章节').element.value).toBe('2')
+})
+
+test('退出系列后的列表刷新晚到，保留重新加入后输入的新章节', async () => {
+  const current = { ...manga, series: [{ id: 42, name: '四季', chapter: '1' }] }
+  vi.mocked(library.getDetail).mockImplementation(async () => structuredClone(current))
+  vi.mocked(series.removeMember).mockImplementationOnce(async () => { current.series = [] })
+  let finish!: (result: library.Page) => void
+  vi.mocked(library.searchManga).mockResolvedValue(initial).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  const view = mount(LibraryBrowser, { props: { initial } })
+  await click(view, '春')
+  await click(view, '编辑')
+  await input(view, '四季章节').setValue('2')
+  await click(view, '退出系列')
+  await click(view, '确认退出')
+  expect(view.text()).toContain('未加入系列')
+  current.series = [{ id: 42, name: '四季', chapter: '3' }]
+  await view.vm.refresh()
+  expect(input(view, '四季章节').element.value).toBe('3')
+  await input(view, '四季章节').setValue('4')
+  finish(initial)
+  await flushPromises()
+  expect(input(view, '四季章节').element.value).toBe('4')
 })
 
 test('改章时保留备注草稿，退出最后一个系列后清除特典并可继续保存', async () => {
