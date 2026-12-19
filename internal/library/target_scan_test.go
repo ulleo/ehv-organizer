@@ -449,3 +449,30 @@ func TestTargetScanRequiresWritableLibraryAndAConfiguredTarget(t *testing.T) {
 		t.Fatal(id, err)
 	}
 }
+
+func TestDeepScanProtectsChangedPagesUntilConfirmedByTargetScan(t *testing.T) {
+	s, p := packSetup(t)
+	if _, err := s.Pack("ehv:42"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(p.Kavita, ordinary)
+	original := readBytes(t, path)
+	xml := strings.ReplaceAll(currentXML, "\n  <Notes>Updated notes</Notes>", "")
+	writeLegacy(t, path, oldEntry{"ComicInfo.xml", xml, zip.Store}, oldEntry{"2.jpg", "other book", zip.Store})
+	replaced := readBytes(t, path)
+	if got := runScan(t, s, "deep_scanning", s.StartDeepScan); got.Result == nil || got.Result.StalePacked != 1 || got.Result.Verified != 0 {
+		t.Fatal(got, got.Result)
+	}
+	if _, err := s.Pack("ehv:42"); err == nil || !bytes.Equal(readBytes(t, path), replaced) {
+		t.Fatal("重打覆盖了深度校验发现的存疑包", err)
+	}
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := targetScan(t, s); got.Verified != 1 || got.RestoredPacked != 1 {
+		t.Fatal(got)
+	}
+	if _, err := s.Pack("ehv:42"); err != nil {
+		t.Fatal(err)
+	}
+}
