@@ -10,8 +10,9 @@ try {
 </script>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef } from 'vue'
-import { loadTree, moveToFolder, type Tag, type TreeNode } from './library'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { loadTree, moveToFolder, type Tag } from './library'
+import { useTreeNavigation, type TreeFilters } from './tree'
 import { addMembers } from './series'
 import SeriesPanel from './SeriesPanel.vue'
 import DirectoryPanel from './DirectoryPanel.vue'
@@ -20,10 +21,10 @@ import TreeBranch from './TreeBranch.vue'
 import { useLibraryViews } from './editor'
 import { states } from './status'
 
-const props = defineProps<{ keyword: string; status: TreeNode['status']; focusGid?: string }>()
-const emit = defineEmits<{ clearKeyword: []; clearStatus: []; searchTag: [tag: Tag] }>()
-const roots = shallowRef<TreeNode[]>()
-const selected = shallowRef<TreeNode>()
+const props = defineProps<{ focusGid?: string }>()
+const emit = defineEmits<{ searchTag: [tag: Tag] }>()
+const filters = defineModel<TreeFilters>('filters', { required: true })
+const { roots, selected, rows, select, locate, replace, folderOf } = useTreeNavigation(filters)
 const tree = ref<HTMLElement>()
 const width = ref(lastWidth)
 
@@ -39,95 +40,13 @@ function rememberWidth(value: number) {
   try { window.localStorage.setItem(widthKey, String(width.value)) } catch { /* Keep the session value. */ }
 }
 
-const expandPath = shallowRef<TreeNode[]>()
 const error = ref('')
-
-// Normalize once per book across all its series. Keep tag boundaries intact.
-const tagText = computed(() => {
-  const tags = new Map<string, string>()
-  function index(node: TreeNode) {
-    if (node.gid && node.search_tags?.length && !tags.has(node.gid)) {
-      tags.set(node.gid, node.search_tags.join('\0').toLowerCase())
-    }
-    node.children?.forEach(index)
-  }
-  roots.value?.forEach(index)
-  return tags
-})
-
-// Filter the displayed rows only. Directory actions always use the full node.
-const matches = computed(() => {
-  const query = props.keyword.toLowerCase()
-  const status = props.status
-  if (!query && !status) return
-  const gid = 'ehv:' + query.trim().replace(/^ehv:/, '')
-  const visible = new Set<TreeNode>()
-  const gidPath = new Set<TreeNode>()
-  function matchesKeyword(node: TreeNode, statusMatch = true) {
-    return !query || node.name.toLowerCase().includes(query)
-      || (node.name === '_unknown' && !node.gid && '未分组'.includes(query))
-      || !!node.search_titles?.some(title => title.toLowerCase().includes(query))
-      || (statusMatch && !!node.gid && (node.gid === gid || !!tagText.value.get(node.gid)?.includes(query)))
-  }
-  function visit(node: TreeNode) {
-    let statusMatch = !status || node.status === status
-    if (node.gid === gid && statusMatch) gidPath.add(node)
-    let keywordMatch = matchesKeyword(node, statusMatch)
-    // Retain the legacy title and directory behavior. GID and tags match individual books.
-    for (const child of node.children ?? []) {
-      const found = visit(child)
-      keywordMatch ||= found.keywordMatch
-      statusMatch ||= found.statusMatch
-      if (gidPath.has(child)) gidPath.add(node)
-    }
-    if (keywordMatch && statusMatch) visible.add(node)
-    return { keywordMatch, statusMatch }
-  }
-  roots.value?.forEach(visit)
-  return { visible, gidPath, matchesKeyword }
-})
-
 let revision = 0
 
-function findPath(
-  nodes: TreeNode[], match: (node: TreeNode, parent?: TreeNode) => boolean, parent?: TreeNode,
-): TreeNode[] | undefined {
-  for (const node of nodes) {
-    if (match(node, parent)) return [node]
-    if (!node.children) continue
-    const found = findPath(node.children, match, node)
-    if (found) return [node, ...found]
-  }
-}
-
-function sameNode(node: TreeNode, target: TreeNode) {
-  if (target.gid) return node.gid === target.gid
-  if (target.series_id) return node.series_id === target.series_id
-  return !node.gid && !node.series_id && node.name === target.name
-}
-
-// A series can span folders, and one book can appear in several series.
-function preferredPath(nodes: TreeNode[], match: (node: TreeNode) => boolean, within?: TreeNode) {
-  const local = within && findPath(nodes, (node, parent) => match(node) && !!parent && sameNode(parent, within))
-  return local ?? findPath(nodes, match)
-}
-
-function showManga(gid: string) {
-  const nodes = roots.value ?? []
-  const current = selected.value
-  const path = current?.gid === gid
-    ? findPath(nodes, node => node === current)
-    : preferredPath(nodes, node => node.gid === gid, current)
-  const book = path?.at(-1)
-  if (!book) return
-  if (matches.value && !matches.value.matchesKeyword(book)) emit('clearKeyword')
-  if (props.status && book.status !== props.status) emit('clearStatus')
-  expandPath.value = path
-  selected.value = book
-  nextTick(() => {
-    tree.value?.querySelector('[aria-current="true"]')?.scrollIntoView?.({ block: 'center' })
-    expandPath.value = undefined
-  })
+async function showManga(gid: string) {
+  if (!locate(gid)) return
+  await nextTick()
+  tree.value?.querySelector('[aria-current="true"]')?.scrollIntoView?.({ block: 'center' })
 }
 
 async function load() {
@@ -136,14 +55,9 @@ async function load() {
   try {
     const nodes = await loadTree()
     if (current !== revision) return
-    const oldRoots = roots.value
-    roots.value = nodes
-    const previous = selected.value
-    if (!oldRoots && props.focusGid) showManga(props.focusGid)
-    else if (oldRoots && previous) {
-      const parent = findPath(oldRoots, node => node === previous)?.at(-2)
-      selected.value = preferredPath(nodes, node => sameNode(node, previous), parent)?.at(-1)
-    }
+    const initial = !roots.value
+    replace(nodes)
+    if (initial && props.focusGid) showManga(props.focusGid)
   } catch (cause) {
     if (current === revision) error.value = cause instanceof Error ? cause.message : '无法加载目录树。'
   }
@@ -179,7 +93,7 @@ function beginDrag(event: DragEvent) {
     event.dataTransfer.setData('application/x-ehv-gid', dragging)
   }
   // Let the WebView capture the drag image before revealing other folders.
-  if (dragging && matches.value) revealTimer = setTimeout(() => { revealFolders.value = true }, 0)
+  if (dragging && rows.filtered) revealTimer = setTimeout(() => { revealFolders.value = true }, 0)
 }
 
 function destination(event: DragEvent) {
@@ -216,7 +130,7 @@ async function drop(event: DragEvent) {
   moveError.value = ''
   try {
     if (series) {
-      const source = findPath(roots.value ?? [], node => node.gid === gid)?.[0]
+      const source = folderOf(gid)
       if (!source || source.name === '待整理' || source.name === '_unknown') {
         moveError.value = '请先把漫画整理到作者或社团目录，再加入系列。'
         return
@@ -244,12 +158,12 @@ onUnmounted(endDrag)
     <p v-else-if="!roots" role="status" class="text-sm text-slate-600">正在读取目录…</p>
     <p v-if="moveError" role="alert" class="sticky top-0 z-10 bg-white p-2 text-sm text-rose-800">{{ moveError }}</p>
     <p v-if="moveNotice" role="status" class="sticky top-0 z-10 bg-white p-2 text-sm text-teal-800 wrap-anywhere">{{ moveNotice }}</p>
-    <p v-if="roots && !error && matches?.visible.size === 0" role="status" class="p-3 text-center text-sm text-slate-600">没有匹配的目录或漫画</p>
+    <p v-if="roots && !error && rows.empty" role="status" class="p-3 text-center text-sm text-slate-600">没有匹配的目录或漫画</p>
     <ul v-if="roots && !error" @dragstart="beginDrag" @dragend="endDrag"
         @dragover="dragOver" @dragleave="highlight()" @drop.prevent="drop">
       <TreeBranch v-for="node in roots" :key="node.name" :movable="movable" :node="node" :selected="selected"
-                  :expand-path="expandPath" :matches="matches" :reveal-folders="revealFolders"
-                  :peek="peekFolder === node.name" @select="selected = $event" />
+                  :rows="rows" :reveal-folders="revealFolders"
+                  :peek="peekFolder === node.name" @select="select" />
     </ul>
   </nav>
   <div role="separator" tabindex="0" aria-label="目录树宽度" aria-orientation="vertical" aria-controls="library-tree"

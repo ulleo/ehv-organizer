@@ -4,6 +4,7 @@ import { recordView } from './bridge'
 import { searchByTag, searchManga, type Page, type Tag, type TagKey } from './library'
 import { provideLibraryViews, tagHeading, tagLabel } from './editor'
 import { states } from './status'
+import type { TreeFilters } from './tree'
 import MangaTree from './MangaTree.vue'
 import MangaDetail from './MangaDetail.vue'
 import MangaList from './MangaList.vue'
@@ -16,8 +17,7 @@ const appliedTitle = ref('')
 const tagFilter = ref<{ key: TagKey; label: string }>()
 const changingTag = ref(false)
 const tree = ref(false)
-const treeKeyword = ref('')
-const treeStatus = ref<keyof typeof states | ''>('')
+const treeFilters = ref<TreeFilters>({ keyword: '', status: '' })
 const focusGid = ref('')
 const selected = ref('')
 const busy = ref(false)
@@ -35,10 +35,10 @@ const views = provideLibraryViews(!!props.initial.writable, () => search(query.n
 defineExpose({ refresh: views.refresh })
 
 watch(tree, active => recordView(active ? 'TreeView' : 'ListView'))
-watch([treeKeyword, treeStatus], (_, __, onCleanup) => {
+watch(treeFilters, (_, __, onCleanup) => {
   const timer = window.setTimeout(() => recordView('TreeFilter'), 300)
   onCleanup(() => window.clearTimeout(timer))
-})
+}, { deep: true })
 
 async function search(number = 1, keyword = title.value, keepDetail = false) {
   query = { number, keyword, keepDetail }
@@ -85,11 +85,6 @@ function showTree(gid = '') {
   focusGid.value = gid
   tree.value = true
 }
-
-function clearTreeFilters() {
-  treeKeyword.value = ''
-  treeStatus.value = ''
-}
 </script>
 
 <template>
@@ -113,12 +108,12 @@ function clearTreeFilters() {
         <button class="primary" type="submit">搜索</button>
       </form>
       <div v-else role="search" aria-label="目录树筛选" class="ml-auto flex min-w-0 items-center gap-2">
-        <button v-if="treeKeyword || treeStatus" type="button" class="shrink-0 text-teal-800"
-                @click="clearTreeFilters">清除筛选</button>
-        <input v-model="treeKeyword" type="search" aria-label="搜索目录树" placeholder="目录、系列、GID、标题或标签"
+        <button v-if="treeFilters.keyword || treeFilters.status" type="button" class="shrink-0 text-teal-800"
+                @click="treeFilters = { keyword: '', status: '' }">清除筛选</button>
+        <input v-model="treeFilters.keyword" type="search" aria-label="搜索目录树" placeholder="目录、系列、GID、标题或标签"
                :title="'目录、系列、子标题、' + searchHint"
                class="min-w-0 w-60 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:outline-teal-700">
-        <select v-model="treeStatus" aria-label="目录树状态"
+        <select v-model="treeFilters.status" aria-label="目录树状态"
                 class="shrink-0 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:outline-teal-700">
           <option value="">全部状态</option>
           <option v-for="(state, key) in states" :key="key" :value="key">{{ state.label }}</option>
@@ -133,8 +128,7 @@ function clearTreeFilters() {
       </button>
     </nav>
     <div v-if="tree" class="flex min-h-0 flex-1">
-      <MangaTree :keyword="treeKeyword" :status="treeStatus" :focus-gid="focusGid"
-                 @clear-keyword="treeKeyword = ''" @clear-status="treeStatus = ''" @search-tag="filterByTag" />
+      <MangaTree v-model:filters="treeFilters" :focus-gid="focusGid" @search-tag="filterByTag" />
     </div>
     <p v-if="error" role="alert" class="text-sm text-rose-800">{{ error }}</p>
     <div v-if="!tree && !changingTag" class="flex min-h-0 flex-1 gap-4">
