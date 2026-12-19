@@ -30,10 +30,10 @@ func (db *packSession) Begin() (*sql.Tx, error) {
 }
 
 func (db *packSession) checkPaths(reader cbz.Reader, p Paths) (*cbz.Library, error) {
-	if err := db.refresh(reader, p.Download); err != nil {
+	if err := db.refresh(reader, p); err != nil {
 		return nil, err
 	}
-	return db.catalog.Check(p.Kavita, p.Export)
+	return db.catalog.Check(p.Kavita, p.protectedSources().other...)
 }
 
 func (db *packSession) committed(book cbz.Book, rel string, changedRoot bool) {
@@ -46,7 +46,7 @@ func (db *packSession) committed(book cbz.Book, rel string, changedRoot bool) {
 
 // An unexpected change invalidates physical reservations and prefetched
 // tags together. Fall back to per-book tag reads for the rest of this batch.
-func (db *packSession) refresh(reader cbz.Reader, download string) error {
+func (db *packSession) refresh(reader cbz.Reader, p Paths) error {
 	var version, changes int64
 	if err := reader.QueryRow("PRAGMA main.data_version").Scan(&version); err != nil {
 		return err
@@ -59,7 +59,7 @@ func (db *packSession) refresh(reader cbz.Reader, download string) error {
 	if db.catalog == nil || db.version != version || db.changes != changes {
 		db.tags = nil
 		db.verified = nil
-		catalog, err := cbz.ReadCatalog(reader, download)
+		catalog, err := cbz.ReadCatalogWithDownloads(reader, p.protectedSources().downloads)
 		if err != nil {
 			return err
 		}
@@ -71,8 +71,8 @@ func (db *packSession) refresh(reader cbz.Reader, download string) error {
 // Anchor tag data to the same change counters as the reservations.
 // Failed preloading falls back to independent reads so a malformed row
 // cannot fail the entire batch.
-func (db *packSession) preloadTags(download string) {
-	if err := db.refresh(db, download); err != nil {
+func (db *packSession) preloadTags(p Paths) {
+	if err := db.refresh(db, p); err != nil {
 		return
 	}
 	if tags, err := cbz.ReadTagIndex(db); err == nil {
@@ -82,7 +82,7 @@ func (db *packSession) preloadTags(download string) {
 
 func (db *packSession) loadBook(reader cbz.Reader, p Paths, gid string) (cbz.Book, error) {
 	if db.tags != nil || db.verified != nil {
-		if err := db.refresh(reader, p.Download); err != nil {
+		if err := db.refresh(reader, p); err != nil {
 			return cbz.Book{}, err
 		}
 	}

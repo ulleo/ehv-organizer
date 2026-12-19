@@ -36,11 +36,12 @@ func (s *Service) importCopy(req Setup, p *Paths) error {
 			}
 			originalRoot = legacy.Paths.Kavita
 		}
-		if err := s.checkDownloads(*p, legacy.Paths.Download, legacy.Paths.Export, req.LegacyConfig); err != nil {
+		legacySources := s.snapshot(legacy.Paths)
+		legacySources.other = append(legacySources.other, req.LegacyConfig)
+		if err := s.checkSources(*p, legacySources); err != nil {
 			return err
 		}
-		s.rememberDownloads(legacy.Paths.Download)
-		s.remember(legacy.Paths.Download, legacy.Paths.Export)
+		s.rememberConfig(legacy.Paths)
 	}
 	if source == "" {
 		return errors.New("请选择旧版整理库文件。")
@@ -55,10 +56,12 @@ func (s *Service) importCopy(req Setup, p *Paths) error {
 	if err != nil {
 		return err
 	}
+	sources := make([]string, 0, len(original))
 	for _, entry := range original {
-		if err := isolate([]string{p.Database, backup, s.settingsFile, p.Kavita}, entry.Source); err != nil {
-			return err
-		}
+		sources = append(sources, entry.Source)
+	}
+	if err := s.protectPaths(s.outputs(*p), sources); err != nil {
+		return err
 	}
 	if _, err := os.Lstat(p.Database); !os.IsNotExist(err) {
 		return errors.New("请选择未占用的工作库文件名。")

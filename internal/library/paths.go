@@ -3,6 +3,8 @@ package library
 import (
 	"errors"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/ulleo/ehv-organizer/internal/safepath"
 )
@@ -40,6 +42,9 @@ func (s *Service) validatePaths(p Paths) error {
 	if info, err := os.Lstat(s.settingsFile); err == nil && (!info.Mode().IsRegular() || !singleLink(s.settingsFile, info)) {
 		return errors.New("桌面设置不可使用符号链接或硬链接。")
 	}
+	if strings.EqualFold(filepath.Ext(p.Database), ".backup") {
+		return errors.New("备份只能只读打开，请导入到新的工作库文件。")
+	}
 	if err := s.checkKnownSources(p); err != nil {
 		return err
 	}
@@ -52,7 +57,7 @@ func (s *Service) validatePaths(p Paths) error {
 			return err
 		}
 		defer db.Close()
-		if err := s.protectSources(db, p.Database, p.Database+".backup", p.Kavita, s.settingsFile); err != nil {
+		if err := s.protectSources(db, s.outputs(p)...); err != nil {
 			return err
 		}
 	}

@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/ulleo/ehv-organizer/internal/safepath"
 	"go.yaml.in/yaml/v4"
 )
 
@@ -19,56 +18,6 @@ type profile struct {
 	Sources   []string `yaml:"protected_sources,omitempty"`
 	Desktop   bool     `yaml:"desktop"`
 	Paths     Paths    `yaml:"paths"`
-}
-
-func (s *Service) checkKnownSources(p Paths) error {
-	if strings.EqualFold(filepath.Ext(p.Database), ".backup") {
-		return errors.New("备份只能只读打开，请导入到新的工作库文件。")
-	}
-	roots := make(map[string]bool)
-	for _, root := range append(slices.Clone(s.downloads), p.Download) {
-		if root == "" || roots[root] {
-			continue
-		}
-		if err := s.checkDownloads(p, root); err != nil {
-			return err
-		}
-		roots[root] = true
-		// remember records both spellings, e.g. /var and /private/var.
-		if resolved, err := safepath.ResolveExisting(root); err == nil {
-			roots[resolved] = true
-		}
-	}
-	sources := []string{p.Export}
-	for path := range s.sources {
-		if !roots[safepath.GalleryParent(path)] {
-			sources = append(sources, path)
-		}
-	}
-	return isolate([]string{p.Database, p.Database + ".backup", s.settingsFile, p.Kavita}, sources...)
-}
-
-func (s *Service) checkDownloads(p Paths, download string, sources ...string) error {
-	aliases, err := safepath.GalleryLinks(download)
-	if err != nil {
-		return err
-	}
-	s.activity.protect(aliases...)
-	outputs := []string{p.Database, p.Database + ".backup", s.settingsFile, p.Kavita}
-	sources = append(sources, download)
-	if err := isolate(outputs, append(sources, aliases...)...); err != nil {
-		return err
-	}
-	s.remember(aliases...)
-	return nil
-}
-
-func (s *Service) rememberDownloads(roots ...string) {
-	for _, root := range roots {
-		if root != "" && !slices.Contains(s.downloads, root) {
-			s.downloads = append(s.downloads, root)
-		}
-	}
 }
 
 func (s *Service) Settings() Paths {
@@ -124,26 +73,7 @@ func (s *Service) savedPaths() (Paths, error) {
 	if err != nil || yaml.Unmarshal(data, &saved) != nil || !saved.Desktop || !filepath.IsAbs(saved.Paths.Database) {
 		return Paths{}, errors.New("无法读取桌面设置，不能确认历史下载源。请保留当前文件并从备份恢复 desktop.yaml。")
 	}
-	s.savedSources = len(saved.Sources)
-	// Older profiles mixed download roots, galleries and exports.
-	// Retain top-level directories without enumerating each gallery.
-	if saved.Downloads == nil {
-		known := make(map[string]bool)
-		for _, path := range saved.Sources {
-			known[path] = true
-		}
-		for _, path := range saved.Sources {
-			if !known[filepath.Dir(path)] {
-				if info, err := os.Stat(path); err == nil && info.IsDir() {
-					s.rememberDownloads(path)
-				}
-			}
-		}
-	}
-	s.rememberDownloads(saved.Downloads...)
-	s.rememberDownloads(saved.Paths.Download)
-	s.remember(saved.Sources...)
-	s.remember(saved.Paths.Download, saved.Paths.Export)
+	s.restore(saved)
 	// Activation and scans persist all known sources here. The selected
 	// database is checked again in checkWorking. Reopening a different
 	// catalog must not require recovery of the previous SQLite file.

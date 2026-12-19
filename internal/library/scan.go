@@ -67,22 +67,8 @@ func (s *Service) scanFolders(p Paths, result *tasks.Result) ([]scanFolder, erro
 		gid := "ehv:" + match[1]
 		folders = append(folders, scanFolder{gid, strings.TrimPrefix(entry.Name(), match[0]), path})
 	}
-	// A directory link may point outside the protected download root. Check
-	// it before opening a write transaction and retain the physical location.
-	if len(aliases) > 0 {
-		s.activity.protect(aliases...)
-		if err := isolate([]string{p.Database, p.Database + ".backup", p.Kavita, s.settingsFile}, aliases...); err != nil {
-			return nil, err
-		}
-		s.remember(aliases...)
-	}
-	// Guard sources even after a rescan moves or removes their last database
-	// reference. Settings must be durable before changing those references.
-	s.remember(p.Download, p.Export)
-	if s.savedSources != len(s.sources) {
-		if err := s.saveProfile(s.settingsFile, p); err != nil {
-			return nil, err
-		}
+	if err := s.retainScanSources(p, aliases); err != nil {
+		return nil, err
 	}
 	return folders, nil
 }

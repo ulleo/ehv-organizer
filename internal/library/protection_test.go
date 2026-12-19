@@ -2,10 +2,12 @@ package library_test
 
 import (
 	"database/sql"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/ulleo/ehv-organizer/internal/library"
@@ -263,6 +265,40 @@ func TestNewDownloadLinkStopsLogWrites(t *testing.T) {
 	}
 }
 
+func TestLogRechecksOriginalDownloadRootAfterSwitch(t *testing.T) {
+	root, original := t.TempDir(), t.TempDir()
+	alias := filepath.Join(root, "downloads")
+	galleryLink(t, original, alias)
+	profile := filepath.Join(root, "desktop.yaml")
+	p := library.Paths{Database: filepath.Join(root, "work.db"), Download: alias}
+	s := library.NewDesktop(nil, profile)
+	if _, err := s.Configure(library.Setup{Mode: "create", Paths: p}); err != nil {
+		t.Fatal(err)
+	}
+	p.Download = t.TempDir()
+	if _, err := s.Configure(library.Setup{Mode: "save", Paths: p}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(alias, filepath.Join(root, "moved")); err != nil {
+		t.Fatal(err)
+	}
+	s = library.NewDesktop(nil, profile)
+	library.EnableDiagnostics(s)
+	if _, err := s.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	logs := filepath.Join(root, "logs")
+	path := filepath.Join(logs, "activity.jsonl")
+	before := readBytes(t, path)
+	galleryLink(t, logs, filepath.Join(original, "1-unscanned"))
+	if err := s.ServiceShutdown(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readBytes(t, path); string(got) != string(before) {
+		t.Fatal("历史下载源原址新增日志链接后仍有写入")
+	}
+}
+
 func TestProtectUnscannedDownloadAliases(t *testing.T) {
 	root := t.TempDir()
 	p := library.Paths{Database: filepath.Join(root, "work.db"), Download: filepath.Join(root, "download")}
@@ -384,5 +420,87 @@ func TestOldProfileProtectsNewLinksUnderHistoricalDownloads(t *testing.T) {
 	p.Kavita = gallery
 	if _, err := s.Configure(library.Setup{Mode: "save", Paths: p}); err == nil {
 		t.Fatal("允许写入旧配置所含历史下载源的新增漫画目录")
+	}
+}
+
+func TestPackRechecksHistoricalDownloadLinks(t *testing.T) {
+	for _, stage := range []string{"发布前", "提交后", "回滚前"} {
+		t.Run(stage, func(t *testing.T) {
+			s, p := packSetup(t)
+			history := t.TempDir()
+			for _, root := range []string{history, p.Download} {
+				p.Download = root
+				if _, err := s.Configure(library.Setup{Mode: "save", Paths: p}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s = desktop(t, filepath.Dir(p.Database))
+			if _, err := s.Resume(); err != nil {
+				t.Fatal(err)
+			}
+			prior := "Old/old.cbz"
+			if stage == "回滚前" {
+				prior = ordinary
+			}
+			old := priorCBZ(t, p.Kavita, prior, "ehv:42")
+			editPack(t, s, "UPDATE manga SET packed_path=?", prior)
+			link := filepath.Join(history, "1-unscanned")
+			disk := library.PackStorage{}
+			if stage == "发布前" {
+				disk.Sync = func(file *os.File) error {
+					galleryLink(t, filepath.Join(p.Kavita, "Artist"), link)
+					return file.Sync()
+				}
+			} else if stage == "回滚前" {
+				disk.Commit = func(tx *sql.Tx) error {
+					galleryLink(t, filepath.Join(p.Kavita, "Artist"), link)
+					return errors.New("模拟提交失败")
+				}
+			} else {
+				disk.Commit = func(tx *sql.Tx) error {
+					if err := tx.Commit(); err != nil {
+						return err
+					}
+					galleryLink(t, filepath.Join(p.Kavita, "Old"), link)
+					return nil
+				}
+			}
+			_, err := packWith(t, s, disk)
+			if err == nil {
+				t.Fatalf("%s历史下载目录新增链接，仍报告打包成功", stage)
+			}
+			if stage == "发布前" {
+				if _, err := os.Stat(filepath.Join(p.Kavita, ordinary)); !os.IsNotExist(err) {
+					t.Fatal("已将新包发布到历史下载源")
+				}
+			}
+			if stage != "提交后" {
+				files, readErr := os.ReadDir(link)
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				var tmp, backup string
+				for _, file := range files {
+					switch filepath.Ext(file.Name()) {
+					case ".tmp":
+						tmp = file.Name()
+					case ".bak":
+						backup = file.Name()
+					}
+				}
+				if tmp == "" || !strings.Contains(err.Error(), tmp) {
+					t.Errorf("未保留并提示受保护的临时文件：%v", err)
+				}
+				if stage == "回滚前" {
+					if backup == "" || !strings.Contains(err.Error(), backup) {
+						t.Fatalf("未保留并提示受保护的备份：%v", err)
+					}
+					prior = filepath.Join("Artist", backup)
+				}
+			}
+			if got := readBytes(t, filepath.Join(p.Kavita, prior)); string(got) != string(old) {
+				t.Fatal("历史下载源中的旧包已被修改")
+			}
+		})
 	}
 }
