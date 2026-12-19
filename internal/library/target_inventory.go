@@ -109,15 +109,30 @@ func protectCandidate(tx *sql.Tx, dest string) error {
 	return err
 }
 
+func clearReview(tx *sql.Tx, dest string) (int64, error) {
+	result, err := tx.Exec("DELETE FROM config WHERE key=?", reviewKey(dest))
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 func checkCandidate(db sqliteReader, path archivePath) error {
 	if path.info == nil {
 		return nil
 	}
 	return checkReview(db, path.dest)
 }
-func checkReview(db sqliteReader, dest string) error {
+
+func reviewPending(db sqliteReader, dest string) (bool, error) {
 	var blocked bool
-	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM config WHERE key=?)", reviewKey(dest)).Scan(&blocked); err != nil {
+	err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM config WHERE key=?)", reviewKey(dest)).Scan(&blocked)
+	return blocked, err
+}
+
+func checkReview(db sqliteReader, dest string) error {
+	blocked, err := reviewPending(db, dest)
+	if err != nil {
 		return err
 	}
 	if blocked {

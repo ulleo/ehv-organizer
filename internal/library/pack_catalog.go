@@ -57,6 +57,14 @@ func (db *packSession) commitArchive(tx *sql.Tx, job *packJob, root string) erro
 		return err
 	}
 	expected := int64(2)
+	if job.target.info == nil {
+		// Exclusive publication proved this path was vacant before the new file.
+		cleared, err := clearReview(tx, job.target.dest)
+		if err != nil {
+			return err
+		}
+		expected += cleared
+	}
 	if job.originalRoot != root {
 		if err := registerArchive(tx, book.GID, root); err != nil {
 			return err
