@@ -76,25 +76,24 @@ npm run package:desktop
 
 **缺源旧件**　桌面版按 GID 记住旧包所属的物理书库。直接导入数据库时也需选择配套的书库副本。若旧包没有 GID，优先从配套 YAML 导入并保留原书库可读，以便比对完整副本。在另一书库，仅同名不足以确认归属。重建使用当前书库中通过归属检查的旧件，不跨书库取图或清理。切换后找不到已核验旧件的缺源记录会保留，请先核对书库位置。
 
-## 复现验收
+## 测试与验证
 
-先退出正在运行的桌面版。按上文完成本地构建后，在仓库根目录运行以下命令。旧版对照需要 Python 3.11 和 uv。两平台共用 [Desktop 工作流](../.github/workflows/desktop.yml)，旧版回归命令见[主说明](../README.md#验证)。
+在仓库根目录运行以下命令。前端构建生成 Go 需要嵌入的资源。
 
 ```sh
 npm run test:desktop
+npm run build:desktop
 go -C desktop test ./...
-npm run build
-uv run --frozen pytest -q desktop/acceptance
+go -C desktop vet ./...
 ```
 
-[切换演练](acceptance/test_switch.py)在临时目录生成两套同源数据。旧版使用进程内 API 和打包、扫描入口，桌面版使用公开业务方法。自动核对只读浏览、导入、重开、筛选、编辑、分组、系列和标签。初次复扫 7 本，清理 0 本，首次全库打包成功 1 本、跳过 6 本。补齐第 8 本并对缺源作品改名重建后，8 本均应跳过。逐项核对记录、CBZ 条目顺序、图片字节和唯一的根级 ComicInfo.xml，验证下载和导出库未变，再演练整套恢复。
+[旧库切换测试](acceptance/workflow_test.go)自动在临时目录重建 8 本合成漫画和独立的用户配置。输入的 SQLite 表、导出库、ComicInfo 和预期结果来自[最后一版 Python 验收样本](https://github.com/ulleo/ehv-organizer/tree/cbccef3a1995c7a882fc0f2ea6ef9f4de0af70c9/desktop/acceptance)。样本仅将下载路径改为相对路径，测试时还原为临时目录下的绝对路径。不要用当前打包器生成旧版对照结果。
 
-[启动检查](acceptance/launch.py)在导入后及整理后各启动一次实际产物，检查至少存活 10 秒并正常退出。macOS 直接运行应用包中的程序，通过 Wails 处理退出信号。Windows 还要求找到本进程的可见主窗口，再发送关闭请求。业务检查独立于窗口检查，不模拟逐项点击。
+测试会核对只读浏览、导入备份、重开、扫描、筛选、编辑、分组、系列、标签和打包。首次复扫 7 本，清理 0 本，首次全库打包成功 1 本、跳过 6 本。补齐第 8 本并对缺源作品改名重建后，8 本均应跳过。逐本对比源路径、目标路径、数据库记录、CBZ 条目顺序、图片和唯一的根级 ComicInfo.xml，验证源、导出库和旧书库未变，再从备份恢复整套旧库。
 
-## 验收记录与限制
+[双平台工作流](../.github/workflows/desktop.yml)还会在导入后及整理后分别启动一次[实际产物](acceptance/launch_test.go)，检查运行至少 10 秒、界面成功调用 Resume 并正常退出。macOS 会核对签名和最低系统版本，Windows 会核对本进程可见的主窗口。本地复现前先退出正在运行的 App，执行 `npm run package:desktop`，设置环境变量 `EHV_TEST_LAUNCH=1` 后运行 `go -C desktop test -count=1 ./acceptance`。常规测试不启动应用。
 
-- `db12f12` 在 macOS 27.3 arm64、Go 1.27.5 上通过本地构建、临时签名校验、启动检查、Go 测试与切换演练。另以合成数据启动一次，按进程核实有一个可见窗口，退出码为 0。此次开发中 Vue 45 项、旧版前端 54 项、旧版 Python 444 项通过。未在最低部署版本或 Intel Mac 上运行。
-- 同版本在 macOS 上已交叉构建 Windows amd64 GUI 程序。Windows 实机结果以对应提交的 Desktop 工作流为准。[先前双平台通过的运行](https://github.com/ulleo/ehv-organizer/actions/runs/50084887038)对应 `7ed683d`，未覆盖本次新增的切换演练。未验证正式安装、真实数据切换或发行签名，旧版仍保留。
+## 性能记录
 
 ### 保存和批量打包性能
 

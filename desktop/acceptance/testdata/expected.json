@@ -1,0 +1,32 @@
+{
+  "manga": [
+    ["ehv:101", "downloads/101-原题101", "作者/Café・A & B_问_.cbz", "packed", "导入101 %_", "テストタイトル", "Café|A & B:问?", null, "手工 <101> & '备注'", "作者", 0, "test101", null, "Manga", "JA"],
+    ["ehv:102", "downloads/102-原题102", "作者/四季/1.cbz", "packed", "导入102 %_", "テストタイトル", "整理102", "插曲102", "手工 <102> & '备注'", "作者", 0, "test102", null, "Manga", "JA"],
+    ["ehv:103", "downloads/103-原题103", "作者/四季/2-3.cbz", "packed", "导入103 %_", "テストタイトル", "整理103", "插曲103", "手工 <103> & '备注'", "作者", 0, "test103", null, "Manga", "JA"],
+    ["ehv:104", "downloads/104-原题104", "作者/四季/SP04 插曲104.cbz", "packed", "导入104 %_", "テストタイトル", "整理104", "插曲104", "手工 <104> & '备注'", "作者", 1, "test104", null, "Manga", "JA"],
+    ["ehv:105", "downloads/105-原题105", "作者/缺源重建.cbz", "packed", "导入105 %_", "テストタイトル", "缺源重建", null, "手工 <105> & '备注'", "作者", 0, "test105", null, "Manga", "JA"],
+    ["ehv:106", "downloads/106-原题106", "作者/整理106.cbz", "packed", "导入106 %_", "テストタイトル", "整理106", null, "改过备注，还没重打", "作者", 0, "test106", null, "Manga", "JA"],
+    ["ehv:107", "downloads/107-原题107", "作者/Café・A & B_问_ [ehv_107].cbz", "packed", "导入107 %_", "テストタイトル", "Café|A & B:问?", null, "手工 <107> & '备注'", "作者", 0, "test107", null, "Manga", "JA"],
+    ["ehv:108", "downloads/108-原题108", "作者/四季/5-6.cbz", "packed", "导入108 %_", "テストタイトル", "新整理", null, "手记 & <补遗>", "作者", 0, "test108", null, "Manga", "JA"]
+  ],
+  "series": [
+    [42, "四季", "说明", "作者"]
+  ],
+  "members": [
+    ["ehv:102", 42, "1", 8],
+    ["ehv:103", 42, "2-3", 7],
+    ["ehv:104", 42, "4", 6],
+    ["ehv:108", 42, "5-6", 9]
+  ],
+  "tags": [
+    ["ehv:101", "artist", "zeta", null, "ehtagtranslation", "ehviewer"],
+    ["ehv:101", "group", "club", null, "ehtagtranslation", "ehviewer"],
+    ["ehv:101", "language", "japanese", null, "ehtagtranslation", "ehviewer"],
+    ["ehv:101", "tag", "one", null, "ehtagtranslation", "ehviewer"],
+    ["ehv:101", "tag", "two", null, "ehtagtranslation", "ehviewer"],
+    ["ehv:101", "artist", "alpha", "![](icon) 甲 & 乙", "user", "manual"],
+    ["ehv:101", "cosplayer", "echo", null, "ehtagtranslation", "exhentai"],
+    ["ehv:101", "character", "beta", null, "ehtagtranslation", null],
+    ["ehv:108", "artist", "alpha", "![](icon) 甲 & 乙", "user", "manual"]
+  ]
+}
