@@ -78,11 +78,13 @@ func (tags TagIndex) Load(db Reader, gid string) (Book, error) {
 			}
 		}
 		base := folder + "/" + sanitize(stem)
-		book.Candidates = []string{base + ".cbz", base + " [" + sanitize(gid) + "].cbz"}
+		book.Candidates = []string{base + ".cbz", base + GIDSuffix(gid) + ".cbz"}
 	}
 	book.ComicInfo = m.comicInfo(gid, book.SeriesCount > 0)
 	return book, nil
 }
+
+func GIDSuffix(gid string) string { return " [" + sanitize(gid) + "]" }
 
 var illegal = regexp.MustCompile(`[/\\:*?"<>]`)
 

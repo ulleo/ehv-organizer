@@ -1,0 +1,158 @@
+package library_test
+
+import (
+	"archive/zip"
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/ulleo/ehv-organizer/internal/library"
+	"github.com/ulleo/ehv-organizer/internal/tasks"
+)
+
+func targetScan(t *testing.T, s *library.Service) *tasks.Result {
+	t.Helper()
+	p := runScan(t, s, "target_scanning", s.StartTargetScan)
+	if p.Status != "completed" || p.Result == nil {
+		t.Fatal(p)
+	}
+	return p.Result
+}
+
+func emptyTargetLibrary(t *testing.T, target string) *library.Service {
+	t.Helper()
+	return scanLibrary(t, library.Paths{Database: filepath.Join(t.TempDir(), "scan.db"), Kavita: target})
+}
+
+func TestTargetScanRestoresOnlyTheEffectiveTitleAndPreservesEdits(t *testing.T) {
+	source, p := packSetup(t)
+	if r, err := source.Pack("ehv:42"); err != nil || r.Path != ordinary {
+		t.Fatal(r, err)
+	}
+	path := filepath.Join(p.Kavita, ordinary)
+	before := readBytes(t, path)
+	s := emptyTargetLibrary(t, p.Kavita)
+	for _, want := range []int{1, 0} {
+		got := targetScan(t, s)
+		if got.Total != 1 || got.New != want || got.Verified != 1 || len(got.Warnings) != 0 {
+			t.Fatal(got)
+		}
+		d, err := s.Detail("ehv:42")
+		if err != nil || d.Status != "packed" || d.Title != "" || d.FinalTitle != "Book" || d.TargetFolder != "Artist" || d.PackedPath != ordinary || d.SourcePath != "" || len(d.Series) > 0 {
+			t.Fatal(d, err)
+		}
+	}
+	if _, err := s.SaveManga("ehv:42", library.MangaEdit{Notes: new("保留手记")}); err != nil {
+		t.Fatal(err)
+	}
+	if got := targetScan(t, s); got.Review != 1 || got.Verified != 0 || got.New != 0 {
+		t.Fatal(got)
+	}
+	if d, err := s.Detail("ehv:42"); err != nil || d.Status != "organized" || d.Notes != "保留手记" || d.PackedPath != ordinary {
+		t.Fatal(d, err)
+	}
+	if !bytes.Equal(before, readBytes(t, path)) {
+		t.Fatal("扫描改动了书库")
+	}
+	if r, err := s.Pack("ehv:42"); err != nil || !r.Rebuild || r.Pages != 3 {
+		t.Fatal(r, err)
+	}
+}
+
+func TestTargetScanRecoversSeriesRangesSpecialsAndDistinctTags(t *testing.T) {
+	source, p := packSetup(t)
+	editPack(t, source, `INSERT INTO manga(gid,title,source_path,target_folder,status,created_at,updated_at)
+ SELECT 'ehv:'||value,'别册'||value,source_path,target_folder,status,created_at,updated_at FROM manga,json_each('[43,44,45]')`)
+	id, err := source.CreateSeries(library.NewSeries{Name: "四季"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	samples := []struct {
+		gid, chapter, subtitle, final string
+		special                       bool
+	}{
+		{"ehv:42", "2-3", "秋 & 冬", "四季 2-3 秋 & 冬", false},
+		{"ehv:43", "4", "", "别册43", true},
+		{"ehv:44", "", "插页", "别册44", false},
+		{"ehv:45", "", "", "别册45", true},
+	}
+	for _, sample := range samples {
+		if err := source.AddSeriesMembers(id, []library.SeriesEdit{{GID: sample.gid, Chapter: &sample.chapter}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := source.SaveManga(sample.gid, library.MangaEdit{SubTitle: &sample.subtitle, IsSpecial: &sample.special, Tags: []library.TagKey{{Namespace: "artist", Name: "a"}, {Namespace: "cosplayer", Name: "b"}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	editPack(t, source, "UPDATE tag_definitions SET display_name='甲 & 乙' WHERE name='a'")
+	for _, sample := range samples {
+		if _, err := source.Pack(sample.gid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := emptyTargetLibrary(t, p.Kavita)
+	if got := targetScan(t, s); got.New != 4 || got.Verified != 4 {
+		t.Fatal(got)
+	}
+	if all, err := s.ListSeries(); err != nil || len(all) != 1 || all[0].Name != "四季" || all[0].Count != 4 {
+		t.Fatal(all, err)
+	}
+	for _, sample := range samples {
+		d, err := s.Detail(sample.gid)
+		if err != nil || d.FinalTitle != sample.final || d.IsSpecial != sample.special || d.SubTitle != sample.subtitle || len(d.Series) != 1 || d.Series[0].Chapter != sample.chapter || len(d.Tags) != 2 || d.Tags[0].DisplayName != "甲 & 乙" || d.Tags[0].Origin != "" {
+			t.Fatal(d, err)
+		}
+		path := filepath.Join(p.Kavita, d.PackedPath)
+		before := readBytes(t, path)
+		if result, err := s.Pack(sample.gid); err != nil || result.Path != d.PackedPath || !bytes.Equal(before, readBytes(t, path)) {
+			t.Fatal(result, err)
+		}
+	}
+	if got := targetScan(t, s); got.New != 0 || got.Verified != 4 {
+		t.Fatal(got)
+	}
+}
+
+func TestTargetScanRejectsEveryConflictingCandidateBeforePackAll(t *testing.T) {
+	for _, duplicate := range []string{"A", "Z"} {
+		t.Run(duplicate, func(t *testing.T) {
+			s, p := packSetup(t)
+			contents := strings.ReplaceAll(currentXML, "\n  <Notes>Updated notes</Notes>", "")
+			good := strings.ReplaceAll(contents, "ehv:42", "ehv:9")
+			files := map[string][]byte{}
+			for rel, xml := range map[string]string{ordinary: contents, duplicate + "/Book.cbz": contents, "其他/Book.cbz": good} {
+				path := filepath.Join(p.Kavita, rel)
+				writeLegacy(t, path, oldEntry{"COMICINFO.XML", xml, zip.Deflate}, oldEntry{"1.jpg", "old", zip.Store})
+				files[path] = readBytes(t, path)
+			}
+			priorCBZ(t, p.Kavita, "来源不明.cbz")
+			priorCBZ(t, p.Kavita, "重复描述.cbz", "ehv:1", "ehv:1")
+			writeLegacy(t, filepath.Join(p.Kavita, "仅附件/Book.cbz"), oldEntry{"ComicInfo.xml", strings.ReplaceAll(contents, "ehv:42", "ehv:2"), zip.Store}, oldEntry{"text.txt", "notes", zip.Store})
+			bad := filepath.Join(p.Kavita, "损坏/Book.cbz")
+			writeLegacy(t, bad, oldEntry{"ComicInfo.xml", strings.ReplaceAll(contents, "ehv:42", "ehv:3"), zip.Store}, oldEntry{"1.jpg", "page42", zip.Store})
+			if err := os.WriteFile(bad, bytes.Replace(readBytes(t, bad), []byte("page42"), []byte("page43"), 1), 0600); err != nil {
+				t.Fatal(err)
+			}
+			got := targetScan(t, s)
+			if got.Total != 7 || got.New != 1 || got.Verified != 1 || got.Review != 6 || len(got.Warnings) != 6 || !strings.Contains(strings.Join(got.Warnings, " "), "CRC") {
+				t.Fatal(got)
+			}
+			if d, err := s.Detail("ehv:42"); err != nil || d.PackedPath != "" {
+				t.Fatal(d, err)
+			}
+			if p, err := s.List(1); err != nil || p.Total != 2 {
+				t.Fatal(p, err)
+			}
+			if done := runScan(t, s, "packing", s.StartPackAll); done.Status != "completed" {
+				t.Fatal(done)
+			}
+			for path, want := range files {
+				if !bytes.Equal(readBytes(t, path), want) {
+					t.Fatal("全库打包写入了候选", path)
+				}
+			}
+		})
+	}
+}

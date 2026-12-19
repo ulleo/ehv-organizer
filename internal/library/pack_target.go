@@ -25,6 +25,18 @@ func sameVersion(a, b os.FileInfo) bool {
 }
 
 func (p *archivePath) openOwned(gid string, registered bool) (*os.File, *zip.Reader, error) {
+	f, z, err := p.openArchive()
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := checkOwnership(z, gid, registered); err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	return f, z, nil
+}
+
+func (p *archivePath) openArchive() (*os.File, *zip.Reader, error) {
 	if p.info == nil || !p.info.Mode().IsRegular() {
 		return nil, nil, errors.New("旧件不是普通文件")
 	}
@@ -40,9 +52,6 @@ func (p *archivePath) openOwned(gid string, registered bool) (*os.File, *zip.Rea
 	p.info = info // Windows resolves the file ID lazily for path-based FileInfo.
 	z, err := zip.NewReader(f, info.Size())
 	if err != nil {
-		return fail(err)
-	}
-	if err := checkOwnership(z, gid, registered); err != nil {
 		return fail(err)
 	}
 	return f, z, nil

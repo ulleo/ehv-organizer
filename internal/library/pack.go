@@ -171,6 +171,14 @@ func (disk packStorage) plan(db *packSession, p Paths, book cbz.Book) (*packJob,
 	if err != nil {
 		return nil, err
 	}
+	if err := checkCandidate(db, old); err != nil {
+		return nil, err
+	}
+	if old.dest != target.dest {
+		if err := checkCandidate(db, target); err != nil {
+			return nil, err
+		}
+	}
 	if old.info != nil && target.info != nil && !sameVersion(old.info, target.info) {
 		return nil, fmt.Errorf("同一作品存在两份 CBZ，保留两份文件，请核对路径冲突：%s、%s", old.rel, target.rel)
 	}
