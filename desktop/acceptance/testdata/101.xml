@@ -1,0 +1,16 @@
+<?xml version='1.0' encoding='utf-8'?>
+<ComicInfo>
+  <Title>Café|A &amp; B:问?</Title>
+  <Series>Café|A &amp; B:问?</Series>
+  <Volume>1</Volume>
+  <Writer>artist:zeta, 甲 &amp; 乙(artist:alpha), cosplayer:echo</Writer>
+  <Characters>character:beta</Characters>
+  <Teams>group:club</Teams>
+  <Coser>cosplayer:echo</Coser>
+  <Genre>Manga</Genre>
+  <Tags>artist:zeta, 甲 &amp; 乙(artist:alpha), group:club, language:japanese, tag:one, tag:two, cosplayer:echo, character:beta</Tags>
+  <LanguageISO>ja</LanguageISO>
+  <Web>https://exhentai.org/g/101/test101</Web>
+  <Notes>手工 &lt;101&gt; &amp; '备注'</Notes>
+  <Gid>ehv:101</Gid>
+</ComicInfo>

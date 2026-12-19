@@ -32,13 +32,8 @@ jobs:
       - run: npm run test:desktop
       - name: 构建本地桌面应用
         run: npm run package:desktop
-      - run: go test ./...
+      - name: 验证桌面功能、产物启动、重开与旧库恢复
         working-directory: desktop
-      - uses: actions/setup-python@v6
-        with:
-          python-version-file: .python-version
-      - uses: astral-sh/setup-uv@v7
-      - name: 构建旧版前端供隔离样本对照
-        run: npm run build
-      - name: 验证产物启动、退出、重开与新旧版切换回退
-        run: uv run --locked pytest -q desktop/acceptance
+        env:
+          EHV_TEST_LAUNCH: '1'
+        run: go test -count=1 ./...
