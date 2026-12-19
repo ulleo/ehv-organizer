@@ -531,3 +531,28 @@ func TestNewPackAtVacatedPathDoesNotInheritConflict(t *testing.T) {
 		t.Fatal(got, got.Result)
 	}
 }
+
+func TestTargetScanRestoresTagIdentityWhenTranslationContainsColon(t *testing.T) {
+	root := t.TempDir()
+	xml := strings.Replace(currentXML, "  <Notes>", "  <Tags>A:B(female:foo), 译名(artist-name:test:more), tag:sample (alt)</Tags>\n  <Notes>", 1)
+	writeLegacy(t, filepath.Join(root, ordinary), oldEntry{"ComicInfo.xml", xml, zip.Store}, oldEntry{"1.jpg", "page", zip.Store})
+	s := emptyTargetLibrary(t, root)
+	if got := targetScan(t, s); got.Verified != 1 || got.New != 1 {
+		t.Fatal(got)
+	}
+	for _, tag := range []library.TagKey{{Namespace: "female", Name: "foo"}, {Namespace: "artist-name", Name: "test:more"}, {Namespace: "tag", Name: "sample (alt)"}} {
+		if page, err := s.SearchByTag(1, tag, "packed"); err != nil || page.Total != 1 {
+			t.Fatal("无法按恢复的类别和原名查找", tag, page, err)
+		}
+	}
+}
+
+func TestTargetScanReportsIncompleteTranslatedTag(t *testing.T) {
+	root := t.TempDir()
+	xml := strings.Replace(currentXML, "  <Notes>", "  <Tags>A:B(female:foo</Tags>\n  <Notes>", 1)
+	writeLegacy(t, filepath.Join(root, ordinary), oldEntry{"ComicInfo.xml", xml, zip.Store}, oldEntry{"1.jpg", "page", zip.Store})
+	s := emptyTargetLibrary(t, root)
+	if got := targetScan(t, s); got.New != 0 || got.Review != 1 {
+		t.Fatal("标签不完整时不应猜测类别", got)
+	}
+}
