@@ -94,13 +94,6 @@ function clearTreeFilters() {
 
 <template>
   <section class="browser flex min-h-0 flex-1 flex-col gap-4 px-6 py-5">
-    <nav aria-label="仪表盘" class="grid grid-cols-5 gap-3">
-      <button v-for="(item, key) in counters" :key="key" type="button"
-              class="counter" :aria-pressed="!tree && key === (status || 'total')" @click="filter(key)">
-        <span>{{ item.label }}</span>
-        <strong class="text-xl tabular-nums" :class="item.color">{{ page.stats[key] }}</strong>
-      </button>
-    </nav>
     <div class="flex items-center gap-3">
       <nav aria-label="浏览方式" class="flex shrink-0 rounded-lg border border-slate-200 bg-white">
         <button :class="{ primary: !tree }" :aria-pressed="!tree" @click="tree = false">漫画列表</button>
@@ -132,6 +125,13 @@ function clearTreeFilters() {
         </select>
       </div>
     </div>
+    <nav v-if="!tree" aria-label="仪表盘" class="grid grid-cols-5 gap-3">
+      <button v-for="(item, key) in counters" :key="key" type="button"
+              class="counter" :aria-pressed="key === (status || 'total')" @click="filter(key)">
+        <span>{{ item.label }}</span>
+        <strong class="text-xl tabular-nums" :class="item.color">{{ page.stats[key] }}</strong>
+      </button>
+    </nav>
     <div v-if="tree" class="flex min-h-0 flex-1">
       <MangaTree :keyword="treeKeyword" :status="treeStatus" :focus-gid="focusGid"
                  @clear-keyword="treeKeyword = ''" @clear-status="treeStatus = ''" @search-tag="filterByTag" />
