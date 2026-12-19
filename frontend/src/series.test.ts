@@ -269,7 +269,7 @@ test.each(['1', '3'])('提交章节后重开详情，保存期间新输入的 %s
   vi.mocked(library.searchManga).mockResolvedValue(initial)
   vi.mocked(library.getDetail).mockImplementation(async () => structuredClone(current))
   let finish!: () => void
-  vi.mocked(series.setChapter).mockImplementationOnce(async (_, __, submitted) => {
+  const save = vi.mocked(series.setChapter).mockClear().mockImplementationOnce(async (_, __, submitted) => {
     await new Promise<void>(resolve => { finish = resolve })
     current.series[0].chapter = submitted
   })
@@ -278,9 +278,13 @@ test.each(['1', '3'])('提交章节后重开详情，保存期间新输入的 %s
   await click(view, '编辑')
   await input(view, '四季章节').setValue('2')
   await click(view, '更新章节')
+  expect(input(view, '四季章节').element.matches(':disabled')).toBe(false)
   await click(view, '关闭详情')
   await click(view, '春')
   await input(view, '四季章节').setValue(chapter)
+  expect(view.text()).toContain('保存中')
+  await input(view, '四季章节').trigger('keydown', { key: 'Enter' })
+  expect(save).toHaveBeenCalledExactlyOnceWith(42, manga.gid, '2')
   await view.vm.refresh()
   finish()
   await flushPromises()
@@ -289,6 +293,50 @@ test.each(['1', '3'])('提交章节后重开详情，保存期间新输入的 %s
   await click(view, '放弃修改')
   await click(view, '编辑')
   expect(input(view, '四季章节').element.value).toBe('2')
+})
+
+test.each(['回车', '点击'])('章节刷新时重开详情只暂停该系列的提交，刷新后可%s保存新草稿', async action => {
+  const current = { ...manga, series: [
+    { id: 42, name: '四季', chapter: '1' }, { id: 43, name: '合集', chapter: '5' },
+  ] }
+  const read = vi.mocked(library.getDetail).mockImplementation(async () => structuredClone(current))
+  vi.mocked(library.searchManga).mockResolvedValue(initial)
+  const save = vi.mocked(series.setChapter).mockReset().mockImplementation(async (_, __, chapter) => {
+    current.series[0].chapter = chapter
+  })
+  const view = mount(LibraryBrowser, { props: { initial } })
+  await click(view, '春')
+  await click(view, '编辑')
+  await input(view, '四季章节').setValue('2')
+  let finish!: (result: library.Detail) => void
+  read.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  await click(view, '更新章节')
+  await click(view, '关闭详情')
+  await click(view, '春')
+  const field = input(view, '四季章节')
+  expect(field.element.matches(':disabled')).toBe(false)
+  await field.setValue('3')
+  await input(view, '合集章节').setValue('6')
+  const [update, other] = view.findAll('button').filter(button => button.text() === '更新章节')
+  expect(update.element.disabled).toBe(true)
+  expect(other.element.disabled).toBe(false)
+  expect(view.text()).toContain('保存中')
+  async function submit() {
+    if (action === '回车') await field.trigger('keydown', { key: 'Enter' })
+    else await update.trigger('click')
+    await flushPromises()
+  }
+  await submit()
+  expect(save).toHaveBeenCalledExactlyOnceWith(42, manga.gid, '2')
+  finish(structuredClone(current))
+  await flushPromises()
+  expect(view.text()).not.toContain('保存中')
+  expect(field.element.value).toBe('3')
+  expect(update.element.disabled).toBe(false)
+  await submit()
+  expect(save.mock.calls).toEqual([[42, manga.gid, '2'], [42, manga.gid, '3']])
+  expect(update.element.disabled).toBe(true)
+  expect(input(view, '合集章节').element.value).toBe('6')
 })
 
 test('退出系列后的列表刷新晚到，保留重新加入后输入的新章节', async () => {
