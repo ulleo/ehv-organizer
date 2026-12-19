@@ -38,6 +38,43 @@ func TestVisitGalleryUsesKnownSiteAndSavedCredentialsOnly(t *testing.T) {
 	}
 }
 
+func TestListAndSearchKeepCreationOrderAcrossPages(t *testing.T) {
+	path := database(t, detailsSchema+`
+      ALTER TABLE manga ADD COLUMN created_at DATETIME;
+      WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<22)
+      INSERT INTO manga (gid,title,status,created_at,updated_at)
+      SELECT 'ehv:' || n, '第1册', 'packed',
+        CASE n WHEN 1 THEN '2026-01-02 12:30:19.123456'
+               WHEN 21 THEN '2026-01-03 00:00:00'
+               WHEN 22 THEN NULL ELSE '2026-01-02 12:30:19.123457' END,
+        CASE n WHEN 1 THEN '2026-12-15 15:30:18.654321'
+               WHEN 20 THEN '2026-12-16' WHEN 22 THEN '2026-12-17' ELSE '2026-01-03' END
+      FROM seq;
+      INSERT INTO tag_definitions VALUES (1,'artist','alpha','甲');
+      INSERT INTO tags (manga_gid,tag_def_id) SELECT gid,1 FROM manga;`)
+	books := library.New(func() (string, error) { return path, nil })
+	checkFirst := func(page *library.Page, err error) {
+		t.Helper()
+		if err != nil || page.Total != 22 || len(page.Items) != 20 || page.Items[0].GID != "ehv:21" ||
+			page.Items[0].CreatedAt != "2026-01-03T00:00:00Z" || page.Items[1].GID != "ehv:2" || page.Items[19].GID != "ehv:20" {
+			t.Fatalf("应按添加时间倒序，同一时刻保持原顺序，得到 %+v, %v", page, err)
+		}
+	}
+	checkFirst(books.Open())
+	checkFirst(books.Search(1, "册", "packed"))
+	checkFirst(books.SearchByTag(1, library.TagKey{Namespace: "artist", Name: "alpha"}, "packed"))
+	page, err := books.List(2)
+	if err != nil || len(page.Items) != 2 || page.Items[0].GID != "ehv:1" || page.Items[1].GID != "ehv:22" ||
+		page.Items[0].CreatedAt != "2026-01-02T12:30:19.123456Z" || page.Items[0].UpdatedAt != "2026-12-15T15:30:18.654321" ||
+		page.Items[1].CreatedAt != "" {
+		t.Fatalf("第二页应保留原始添加和更新时间，缺失添加时间不回填，得到 %+v, %v", page, err)
+	}
+	page, err = books.Search(1, "1", "")
+	if err != nil || len(page.Items) < 2 || page.Items[0].GID != "ehv:1" || page.Items[1].GID != "ehv:21" {
+		t.Fatalf("编号精确命中应优先于添加时间，得到 %+v, %v", page, err)
+	}
+}
+
 func TestSearchBothTitlesAndKeepLibraryCounts(t *testing.T) {
 	path := database(t, schema+`;
       INSERT INTO manga (gid, title, final_title, status, updated_at) VALUES

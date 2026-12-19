@@ -9,6 +9,7 @@ export interface Manga {
   category: string
   language: string
   status: 'pending' | 'organized' | 'packed' | 'error'
+  created_at?: string
   updated_at: string
 }
 

@@ -26,6 +26,20 @@ async function click(wrapper: VueWrapper, text: string) {
   await flushPromises()
 }
 
+test('列表显示首次添加到整理库的本地时间，缺失时不拿更新时间代替', () => {
+  const created_at = '2021-12-30T23:45:00.123456Z'
+  const initial = { ...page, items: [{ ...a, created_at }, b] }
+  const view = mount(LibraryBrowser, { props: { initial } })
+  const list = view.get('[aria-label="漫画列表"]')
+  expect(list.get('th[aria-sort="descending"]').text()).toBe('添加时间 ↓')
+  const times = list.findAll('tbody td:last-child').map(cell => cell.text())
+  const added = new Date(created_at).toLocaleString('zh-CN', {
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+  })
+  expect(times).toEqual([added, '-'])
+  view.unmount()
+})
+
 test('从全库统计筛选后回到第一页，搜索无结果时仍可清除条件', async () => {
   const initial = { ...page, page: 2, page_size: 1, items: [b] }
   vi.mocked(library.searchManga).mockImplementation(async (number, title, status) => {

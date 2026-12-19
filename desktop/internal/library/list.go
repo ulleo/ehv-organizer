@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 var (
@@ -95,18 +96,7 @@ func matchingTagIDs(db sqliteReader, keyword string) ([]int, error) {
 	return ids, nil
 }
 
-func (f listFilter) where(db sqliteReader) (string, []any, error) {
-	var japanese, tags bool
-	if f.keyword != "" || f.tag != nil {
-		// Some read-only libraries have just the basic manga columns.
-		err := db.QueryRow(`SELECT
-            EXISTS(SELECT 1 FROM pragma_table_info('manga') WHERE lower(name)='title_japanese'),
-            (SELECT count(*) FROM sqlite_schema WHERE type='table' AND lower(name) IN ('tags','tag_definitions'))=2`).
-			Scan(&japanese, &tags)
-		if err != nil {
-			return "", nil, unsupported
-		}
-	}
+func (f listFilter) where(db sqliteReader, japanese, tags bool) (string, []any, error) {
 	if f.tag != nil {
 		if !tags {
 			return "WHERE 0", nil, nil
@@ -124,7 +114,7 @@ func (f listFilter) where(db sqliteReader) (string, []any, error) {
 	if japanese {
 		match += ` OR instr(lower(title_japanese),lower(?1))`
 	}
-	if tags {
+	if tags && f.keyword != "" {
 		ids, err := matchingTagIDs(db, f.keyword)
 		if err != nil {
 			return "", nil, err
@@ -142,13 +132,37 @@ func (f listFilter) where(db sqliteReader) (string, []any, error) {
 	return `WHERE (` + match + `) AND (?2 = '' OR status = ?2)`, args, nil
 }
 
+// Both the desktop and Python libraries write UTC timestamps without an offset.
+func listCreatedAt(value string) string {
+	if value == "" {
+		return ""
+	}
+	value = strings.Replace(value, " ", "T", 1)
+	for _, layout := range []string{"2006-01-02T15:04:05", time.RFC3339Nano, time.DateOnly} {
+		if added, err := time.Parse(layout, value); err == nil {
+			return added.UTC().Format(time.RFC3339Nano)
+		}
+	}
+	return ""
+}
+
 func queryPage(db sqliteReader, path string, number int, filter listFilter) (*Page, error) {
 	if number < 1 {
 		return nil, errors.New("页码必须大于零。")
 	}
 	page := Page{Name: filepath.Base(path), Page: number, PageSize: 20, Items: []Manga{}}
 	stats := &page.Stats
-	where, args, err := filter.where(db)
+	// Some read-only libraries have just the basic manga columns.
+	var hasCreatedAt, japanese, tags bool
+	err := db.QueryRow(`SELECT
+        EXISTS(SELECT 1 FROM pragma_table_info('manga') WHERE lower(name)='created_at'),
+        EXISTS(SELECT 1 FROM pragma_table_info('manga') WHERE lower(name)='title_japanese'),
+        (SELECT count(*) FROM sqlite_schema WHERE type='table' AND lower(name) IN ('tags','tag_definitions'))=2`).
+		Scan(&hasCreatedAt, &japanese, &tags)
+	if err != nil {
+		return nil, unsupported
+	}
+	where, args, err := filter.where(db, japanese, tags)
 	if err != nil {
 		return nil, err
 	}
@@ -160,13 +174,16 @@ func queryPage(db sqliteReader, path string, number int, filter listFilter) (*Pa
 		return nil, unsupported
 	}
 	page.Page = min(number, max(1, (page.Total+page.PageSize-1)/page.PageSize))
-	order := "updated_at DESC, rowid"
+	createdAt, order := "''", "updated_at DESC, rowid"
+	if hasCreatedAt {
+		createdAt, order = "coalesce(created_at,'')", "created_at DESC, rowid"
+	}
 	if filter.tag == nil {
 		// Put the exact GID first only for a text query.
 		order = "gid = ?3 DESC, " + order
 	}
 	rows, err := db.Query(`SELECT gid, coalesce(token, '') <> '', title, coalesce(final_title, ''),
-        coalesce(category, ''), coalesce(language, ''), status, replace(updated_at, ' ', 'T')
+        coalesce(category, ''), coalesce(language, ''), status, `+createdAt+`, replace(updated_at, ' ', 'T')
         FROM manga `+where+` ORDER BY `+order+` LIMIT ? OFFSET ?`,
 		append(args, page.PageSize, (page.Page-1)*page.PageSize)...)
 	if err != nil {
@@ -175,10 +192,11 @@ func queryPage(db sqliteReader, path string, number int, filter listFilter) (*Pa
 	defer rows.Close()
 	for rows.Next() {
 		var m Manga
-		err := rows.Scan(&m.GID, &m.HasToken, &m.Title, &m.FinalTitle, &m.Category, &m.Language, &m.Status, &m.UpdatedAt)
+		err := rows.Scan(&m.GID, &m.HasToken, &m.Title, &m.FinalTitle, &m.Category, &m.Language, &m.Status, &m.CreatedAt, &m.UpdatedAt)
 		if err != nil {
 			return nil, unsupported
 		}
+		m.CreatedAt = listCreatedAt(m.CreatedAt)
 		page.Items = append(page.Items, m)
 	}
 	if err := rows.Err(); err != nil {

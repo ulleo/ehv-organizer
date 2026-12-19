@@ -31,6 +31,7 @@ type Manga struct {
 	Category   string `json:"category"`
 	Language   string `json:"language"`
 	Status     string `json:"status"`
+	CreatedAt  string `json:"created_at,omitempty"`
 	UpdatedAt  string `json:"updated_at"`
 }
 
