@@ -3,6 +3,7 @@ import { expect, test, vi } from 'vitest'
 import * as library from './library'
 import * as series from './series'
 import LibraryBrowser from './LibraryBrowser.vue'
+import './test/dialog'
 
 vi.mock('./library', () => ({
   searchManga: vi.fn(), getDetail: vi.fn(), loadTree: vi.fn(), saveManga: vi.fn(),
@@ -142,6 +143,85 @@ test('悬停折叠目录只临时显示系列，未整理的作品不会直接�
   view.unmount()
 })
 
+test('系列浏览跟随目录树章序和同号顺序，保留标题和状态，不改保存顺序', async () => {
+  const members = ['6', '1', '1.5', '2', '2', '5-5.2', '10', '', '4', ''].map((chapter, i) => ({
+    gid: 'ehv:' + i, title: '作品' + i, chapter, sort_order: i, is_special: i >= 8, sp: i === 8 ? 'SP04' : '',
+  }))
+  const order = [7, 1, 2, 4, 3, 5, 0, 6, 8, 9]
+  vi.mocked(series.getSeries).mockResolvedValue({
+    id: 42, name: '四季', target_folder: '作者', description: '', cross_folder: false, count: members.length, members,
+  })
+  const view = await tree([{ name: '作者', status: 'organized', children: [{
+    name: '四季', series_id: 42, status: 'organized',
+    children: order.map(i => ({ name: '条目' + i, gid: members[i].gid, status: i === 0 ? 'organized' : 'packed' })),
+  }] }])
+  await click(view, '四季')
+  const panel = view.get('[aria-label="系列详情"]')
+  expect(panel.findAll('button[aria-label^="查看 "]').map(b => b.attributes('aria-label')))
+    .toEqual(order.map(i => '查看 作品' + i))
+  expect(panel.text()).toMatch(/未编号.*Ch\.1\.5.*Ch\.5-5\.2.*Ch\.6.*Ch\.10.*SP04.*特典/)
+  expect(panel.get('button[aria-label="查看 作品0"]').text()).toContain('已整理')
+  expect(panel.text()).not.toMatch(/移出|删除系列/)
+  expect(members.map(m => m.sort_order)).toEqual(members.map((_, i) => i))
+  await click(view, '管理系列')
+  await click(view, '移出')
+  expect(view.get('dialog[open]').text()).toMatch(/作品7.*ehv:7/)
+  await view.get('dialog').trigger('cancel')
+  expect(view.find('dialog').exists()).toBe(false)
+  await click(view, '完成')
+  expect(panel.text()).not.toContain('移出')
+})
+
+test('跨目录系列按章展示所有成员，筛选树后仍能查看其他目录的状态', async () => {
+  const members = ['10', '5-5.2', '附录', '1.5', '5-5.2'].map((chapter, i) => ({
+    gid: 'ehv:' + i, title: '作品' + i, chapter, sort_order: i, is_special: false, sp: '',
+  }))
+  vi.mocked(series.getSeries).mockResolvedValue({
+    id: 42, name: '四季', target_folder: '', description: '', cross_folder: true, count: members.length, members,
+  })
+  const view = await tree([
+    { name: '作者', status: 'packed', children: [{ name: '四季', series_id: 42, status: 'packed',
+      children: [{ name: 'Ch.5-5.2', gid: 'ehv:4', status: 'packed' }, { name: 'Ch.10', gid: 'ehv:0', status: 'packed' }] }] },
+    { name: '社团', status: 'error', children: [{ name: '四季', series_id: 42, status: 'error',
+      children: [{ name: 'Ch.5-5.2', gid: 'ehv:1', status: 'error' }] }] },
+    { name: '待整理', status: 'pending', children: [
+      { name: '附录', gid: 'ehv:2', status: 'pending' }, { name: '待整理作品', gid: 'ehv:3', status: 'pending' },
+    ] },
+  ])
+  await click(view, '四季')
+  await input(view, '搜索目录树').setValue('作者')
+  const order = /作品2.*作品3.*待整理.*作品4.*作品1.*有错误.*作品0.*已入库/
+  expect(view.get('[aria-label="系列详情"]').text()).toMatch(order)
+  await input(view, '搜索目录树').setValue('')
+  await click(view, '社团')
+  await view.findAll('button[data-series="42"]')[1].trigger('click')
+  await flushPromises()
+  expect(view.get('[aria-label="系列详情"]').text()).toMatch(order)
+})
+
+test('同名同号特典按树序显示，移出确认和提交指向同一 GID', async () => {
+  const members = ['ehv:2', 'ehv:1'].map((gid, i) => ({
+    gid, title: '冬', is_special: true, sp: 'SP04', chapter: '4', sort_order: i,
+  }))
+  vi.mocked(series.getSeries).mockResolvedValue({
+    id: 42, name: '四季', target_folder: '作者', description: '', cross_folder: false, count: 2, members,
+  })
+  const remove = vi.mocked(series.removeMember).mockClear().mockResolvedValue(undefined)
+  const view = await tree([{ name: '作者', status: 'packed', children: [{
+    name: '四季', series_id: 42, status: 'packed', children: [
+      { name: 'SP04 冬', gid: 'ehv:1', status: 'packed' }, { name: 'SP04 冬', gid: 'ehv:2', status: 'packed' },
+    ],
+  }] }])
+  await click(view, '四季')
+  await click(view, '管理系列')
+  await view.findAll('button[aria-label^="移出 "]')[1].trigger('click')
+  expect(view.get('dialog').text()).toContain('SP04 · ehv:2')
+  expect(remove).not.toHaveBeenCalled()
+  await click(view, '确认移出')
+  expect(remove).toHaveBeenCalledExactlyOnceWith(42, 'ehv:2')
+  expect(members.map(m => m.gid)).toEqual(['ehv:2', 'ehv:1'])
+})
+
 test('在跨目录系列中改名、移出成员，取消删除后可再次确认', async () => {
   const seriesNode: library.TreeNode = { name: '四季', series_id: 42, status: 'packed' }
   const folders: library.TreeNode[] = [{ name: '作者', status: 'packed', children: [seriesNode] }]
@@ -153,7 +233,7 @@ test('在跨目录系列中改名、移出成员，取消删除后可再次确�
     ],
   }
   vi.mocked(series.getSeries).mockImplementation(async () => structuredClone(info))
-  vi.mocked(series.updateSeries).mockImplementation(async (_, name) => { seriesNode.name = info.name = name })
+  const rename = vi.mocked(series.updateSeries).mockClear().mockImplementation(async (_, name) => { seriesNode.name = info.name = name })
   vi.mocked(series.removeMember).mockImplementation(async (_, gid) => {
     info.members = info.members.filter(m => m.gid !== gid)
   })
@@ -162,14 +242,23 @@ test('在跨目录系列中改名、移出成员，取消删除后可再次确�
   await click(view, '四季')
   expect(view.text()).toContain('跨目录')
   expect(view.text()).toMatch(/Ch\.2-3.*SP04/)
+  await click(view, '管理系列')
   await click(view, '改名')
-  await input(view, '系列名称').setValue('四时')
-  await click(view, '保存名称')
+  const field = input(view, '系列名称')
+  await field.setValue('四时')
+  await field.trigger('keydown', { key: 'Enter', isComposing: true })
+  await field.trigger('keydown', { key: 'Enter', keyCode: 229 })
+  await field.trigger('keydown', { key: 'Enter', repeat: true })
+  expect(rename).not.toHaveBeenCalled()
+  await field.trigger('keydown', { key: 'Enter' })
+  await flushPromises()
+  expect(rename).toHaveBeenCalledExactlyOnceWith(42, '四时')
   expect(view.get('[aria-label="漫画目录树"]').text()).toContain('四时')
   await click(view, '移出')
   await click(view, '确认移出')
   expect(view.text()).not.toContain('Ch.2-3')
   await click(view, '删除系列')
+  expect(view.get('dialog').text()).toMatch(/四时.*漫画.*CBZ/)
   await click(view, '取消')
   expect(view.text()).toContain('四时')
   await click(view, '删除系列')
@@ -204,13 +293,16 @@ test.each([['移出', '确认移出'], ['删除系列', '确认删除']])('系�
   await click(view, '四季')
   const write = action === '移出' ? series.removeMember : series.deleteSeries
   vi.mocked(write).mockRejectedValueOnce(new Error('修改失败'))
+  await click(view, '管理系列')
   await click(view, action)
   await click(view, confirm)
   expect(view.text()).toContain('修改失败')
+  await click(view, '取消')
   await click(view, '四季')
   await click(view, '春')
   expect(input(view, '四季章节').element.value).toBe('2')
   await click(view, '四季')
+  await click(view, '管理系列')
   await click(view, action)
   await click(view, confirm)
   // The membership is recreated before either detail is opened again.
@@ -433,8 +525,6 @@ const preview = {
 
 async function detectTree() {
   vi.mocked(series.applyDetectedSeries).mockReset()
-  // jsdom lacks the native modal dialog API.
-  HTMLDialogElement.prototype.showModal ??= function () { this.open = true }
   const folders: library.TreeNode[] = [{ name: '作者', status: 'packed', children: [
     { gid: 'ehv:1', name: '四季 Ch.2-3', status: 'packed' },
     { gid: 'ehv:2', name: '夏', status: 'pending' },

@@ -20,7 +20,6 @@ import MangaDetail from './MangaDetail.vue'
 import TreeBranch from './TreeBranch.vue'
 import UiIcon from './UiIcon.vue'
 import { useLibraryViews } from './editor'
-import { states } from './status'
 
 const props = defineProps<{ focusGid?: string }>()
 const emit = defineEmits<{ searchTag: [tag: Tag] }>()
@@ -189,28 +188,16 @@ onUnmounted(endDrag)
   </div>
   <MangaDetail v-if="selected?.gid" :key="selected.gid" class="flex-1" :gid="selected.gid" locate
                @locate="showManga(selected.gid)" @search-tag="emit('searchTag', $event)" @close="selected = undefined" />
-  <section v-else :key="selected?.series_id ?? selected?.name"
+  <SeriesPanel v-else-if="selected?.series_id" :key="selected.series_id" :node="selected" :id="selected.series_id"
+               :roots="roots ?? []" @select="showManga" />
+  <section v-else :key="selected?.name"
            class="min-w-0 flex-1 overflow-auto rounded-xl border border-slate-200 bg-white p-4 wrap-anywhere">
     <template v-if="selected">
       <h2 class="flex items-start gap-2 text-lg font-semibold">
-        <span class="mt-1 shrink-0 rounded-md bg-teal-50 px-2 py-0.5 text-xs font-medium text-teal-800">
-          {{ selected.series_id ? '系列' : '目录' }}
-        </span>
+        <span class="mt-1 shrink-0 rounded-md bg-teal-50 px-2 py-0.5 text-xs font-medium text-teal-800">目录</span>
         <span class="wrap-anywhere">{{ selected.name === '_unknown' ? '未分组' : selected.name }}</span>
       </h2>
-      <DirectoryPanel v-if="!selected.series_id" :node="selected" />
-      <SeriesPanel v-else-if="writable" :node="selected" :id="selected.series_id" @select="showManga" />
-      <template v-else>
-        <p class="mt-3 flex items-center gap-3 text-sm text-slate-600">
-          {{ selected.children?.length ? selected.children.length + ' 本' : '暂无成员' }}
-          <span v-if="selected.status" class="rounded-md px-2 py-1 text-xs" :class="states[selected.status]?.color">
-            {{ states[selected.status]?.label }}
-          </span>
-        </p>
-        <button v-for="member in selected.children" :key="member.gid" :aria-label="'查看 ' + member.name"
-                class="mt-2 w-full justify-start! text-left wrap-anywhere text-teal-800 hover:bg-teal-50"
-                @click="member.gid && showManga(member.gid)">{{ member.name }}</button>
-      </template>
+      <DirectoryPanel :node="selected" />
     </template>
     <div v-else class="flex min-h-full flex-col items-center justify-center gap-2 text-center text-sm text-slate-600">
       <UiIcon name="folder" class="mb-1 size-12 rounded-xl bg-teal-50 p-2.5 text-teal-700" />
