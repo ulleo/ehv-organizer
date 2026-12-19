@@ -53,7 +53,10 @@ func (db *packSession) commitArchive(tx *sql.Tx, job *packJob, root string) erro
 	if n, _ := update.RowsAffected(); n != 1 {
 		return errors.New("整理记录已变化")
 	}
-	expected := int64(1)
+	if err := savePayload(tx, book.GID, job.payload.Fingerprint()); err != nil {
+		return err
+	}
+	expected := int64(2)
 	if job.originalRoot != root {
 		if err := registerArchive(tx, book.GID, root); err != nil {
 			return err

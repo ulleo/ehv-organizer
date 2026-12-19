@@ -156,3 +156,127 @@ func TestTargetScanRejectsEveryConflictingCandidateBeforePackAll(t *testing.T) {
 		})
 	}
 }
+
+func TestTargetScanFollowsOnlyProvenMoves(t *testing.T) {
+	for _, mode := range []string{"packed", "recovered", "edited", "regrouped", "changed", "copy", "unproven", "deep"} {
+		t.Run(mode, func(t *testing.T) {
+			s, p := packSetup(t)
+			if mode == "unproven" || mode == "deep" {
+				xml := strings.ReplaceAll(currentXML, "\n  <Notes>Updated notes</Notes>", "")
+				writeLegacy(t, filepath.Join(p.Kavita, ordinary), oldEntry{"ComicInfo.xml", xml, zip.Store}, oldEntry{"1.jpg", "old", zip.Store})
+				editPack(t, s, "UPDATE manga SET packed_path=?,status='packed'", ordinary)
+				if mode == "deep" {
+					if done := runScan(t, s, "deep_scanning", s.StartDeepScan); done.Result == nil || done.Result.Verified != 1 {
+						t.Fatal(done)
+					}
+				}
+			} else {
+				if _, err := s.Pack("ehv:42"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "recovered" || mode == "edited" {
+				s = emptyTargetLibrary(t, p.Kavita)
+				if got := targetScan(t, s); got.New != 1 {
+					t.Fatal(got)
+				}
+			}
+			if mode == "edited" {
+				if _, err := s.SaveManga("ehv:42", library.MangaEdit{Notes: new("我的改动")}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "regrouped" {
+				if err := s.MoveManga("ehv:42", library.MangaMove{TargetFolder: new("用户选择")}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			next := desktop(t, filepath.Dir(s.Settings().Database))
+			if _, err := next.Resume(); err != nil {
+				t.Fatal(err)
+			}
+			s = next
+			const changed = "Team/Book.cbz"
+			from, to := filepath.Join(p.Kavita, ordinary), filepath.Join(p.Kavita, changed)
+			if err := os.Mkdir(filepath.Dir(to), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "copy" {
+				if err := os.WriteFile(to, readBytes(t, from), 0600); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Rename(from, to); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "changed" {
+				xml := strings.ReplaceAll(currentXML, "\n  <Notes>Updated notes</Notes>", "")
+				writeLegacy(t, to, oldEntry{"ComicInfo.xml", xml, zip.Store}, oldEntry{"1.jpg", "new", zip.Store})
+			}
+			got := targetScan(t, s)
+			d, err := s.Detail("ehv:42")
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "packed", "recovered", "deep":
+				if got.Moved != 1 || got.Verified != 1 || d.TargetFolder != "Team" || d.PackedPath != changed || d.Status != "packed" {
+					t.Fatal(got, d)
+				}
+			case "edited":
+				if got.Moved != 1 || d.Notes != "我的改动" || d.TargetFolder != "Team" || d.PackedPath != changed || d.Status != "organized" {
+					t.Fatal(got, d)
+				}
+				if r, err := s.Pack(d.GID); err != nil || r.Path != changed || !r.Rebuild {
+					t.Fatal(r, err)
+				}
+			default:
+				if got.Moved != 0 || got.Review == 0 || d.PackedPath != ordinary || d.TargetFolder == "Team" {
+					t.Fatal(got, d)
+				}
+			}
+		})
+	}
+}
+
+func TestTargetScanDistinguishesMissingFromUnverifiedAndKeepsReservation(t *testing.T) {
+	s, p := packSetup(t)
+	if _, err := s.Pack("ehv:42"); err != nil {
+		t.Fatal(err)
+	}
+	offline := p.Kavita + "-offline"
+	if err := os.Rename(p.Kavita, offline); err != nil {
+		t.Fatal(err)
+	}
+	if got := targetScan(t, s); got.Missing != 0 || got.Unverified != 1 {
+		t.Fatal(got)
+	}
+	if d, err := s.Detail("ehv:42"); err != nil || d.Status != "packed" || d.PackedPath != ordinary {
+		t.Fatal(d, err)
+	}
+	if err := os.Mkdir(p.Kavita, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(p.Kavita, "Artist")
+	if err := os.Symlink(filepath.Join(offline, "Artist"), link); err == nil {
+		if got := targetScan(t, s); got.Missing != 0 || got.Unverified == 0 || got.Verified != 0 {
+			t.Fatal(got)
+		}
+		if d, err := s.Detail("ehv:42"); err != nil || d.Status != "packed" {
+			t.Fatal(d, err)
+		}
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := targetScan(t, s); got.Missing != 1 || got.Unverified != 0 || got.StalePacked != 1 {
+		t.Fatal(got)
+	}
+	if d, err := s.Detail("ehv:42"); err != nil || d.Status != "organized" || d.PackedPath != ordinary {
+		t.Fatal(d, err)
+	}
+	editPack(t, s, `INSERT INTO manga(gid,title,source_path,status,target_folder,created_at,updated_at)
+ SELECT 'ehv:43',title,source_path,status,target_folder,created_at,updated_at FROM manga`)
+	if r, err := s.Pack("ehv:43"); err != nil || r.Path != "Artist/Book [ehv_43].cbz" {
+		t.Fatal(r, err)
+	}
+}

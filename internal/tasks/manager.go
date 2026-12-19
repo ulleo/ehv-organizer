@@ -16,6 +16,9 @@ type SourceCandidate struct {
 }
 
 type Result struct {
+	Missing          int               `json:"missing,omitempty"`
+	Unverified       int               `json:"unverified,omitempty"`
+	Moved            int               `json:"moved,omitempty"`
 	Review           int               `json:"review,omitempty"`
 	SourceCandidates []SourceCandidate `json:"source_candidates,omitempty"`
 	Fetched          int               `json:"fetched"`

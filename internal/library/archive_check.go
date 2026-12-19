@@ -21,6 +21,7 @@ const (
 )
 
 type archiveReview struct {
+	payload         string
 	problem         error
 	verified        bool // every page passed CRC
 	stale, restored bool
@@ -40,8 +41,11 @@ func reviewArchive(lib *cbz.Library, book cbz.Book, registeredRoot string, use a
 		review.problem = errors.New("CBZ 不存在")
 	case use == quickReconcile && packed && registeredRoot == lib.Root():
 		review.problem = lib.VerifyMetadata(book)
-	default:
+	case skipPacking == use || failedPacking == use:
 		review.problem = lib.Verify(book)
+		review.verified = review.problem == nil
+	default:
+		review.payload, review.problem = lib.VerifiedFingerprint(book)
 		review.verified = review.problem == nil
 	}
 	// The batch may repair an invalid archive. Only recheck after a failed
@@ -64,7 +68,23 @@ func reviewArchive(lib *cbz.Library, book cbz.Book, registeredRoot string, use a
 
 // Apply changes in the caller's transaction. A failed check never drops the
 // previous path or its original library.
-func (r archiveReview) apply(tx *sql.Tx, gid string) error {
+func (r *archiveReview) apply(tx *sql.Tx, gid string) error {
+	if r.verified && r.payload != "" {
+		previous, err := archivePayload(tx, gid)
+		if err != nil {
+			return err
+		}
+		if previous != "" && previous != r.payload {
+			r.problem = errPayloadChanged
+			r.stale = !r.restored
+			r.restored, r.verified = false, false
+			r.newRoot = ""
+		} else if previous == "" {
+			if err := savePayload(tx, gid, r.payload); err != nil {
+				return err
+			}
+		}
+	}
 	if r.stale {
 		return MarkStale(tx, gid)
 	}
