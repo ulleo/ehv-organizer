@@ -95,18 +95,8 @@ func (l *Library) verify(b Book, checkPages bool, payload *Payload) error {
 	if !checkPages {
 		return nil
 	}
-	for _, entry := range z.File {
-		if entry != metadata && entry.Mode().IsRegular() {
-			out := io.Discard
-			if payload != nil {
-				out = payload.Entry(entry.Name)
-			}
-			if err := CopyVerifiedEntry(out, entry); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	_, err = verifyPayload(&z.Reader, payload)
+	return err
 }
 
 // CopyVerifiedEntry verifies the unpacked bytes as they are written.
