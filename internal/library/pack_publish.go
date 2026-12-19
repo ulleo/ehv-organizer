@@ -13,6 +13,7 @@ import (
 type publication struct {
 	packStorage
 	originalRoot, targetRoot string
+	originalPayload          string
 	dir                      *os.Root
 	old, target              archivePath
 	tmp, backup              string
@@ -148,7 +149,7 @@ func (pub *publication) recover(db *packSession, p Paths, book cbz.Book, cause e
 		// original library even when it was absent from this one.
 		recovery.rel = book.PackedPath
 	}
-	if err := recordRecovery(db, p, book.GID, expected, pub.originalRoot, &recovery, committed); err != nil {
+	if err := pub.recordRecovery(db, p, book.GID, expected, &recovery, committed); err != nil {
 		return fmt.Errorf("%w；登记恢复路径失败，请核对 %s：%v", cause, recovery.dest, err)
 	}
 	if recovery.rel == "" {
@@ -157,7 +158,8 @@ func (pub *publication) recover(db *packSession, p Paths, book cbz.Book, cause e
 	return fmt.Errorf("%w；保留原包供重试：%s", cause, recovery.rel)
 }
 
-func recordRecovery(db *packSession, p Paths, gid, expected, root string, copy *archivePath, committed bool) error {
+func (pub *publication) recordRecovery(db *packSession, p Paths, gid, expected string, copy *archivePath, committed bool) error {
+	root := pub.originalRoot
 	tx, err := db.Begin()
 	if err != nil {
 		return err
@@ -199,6 +201,11 @@ func recordRecovery(db *packSession, p Paths, gid, expected, root string, copy *
 	}
 	if err := registerArchive(tx, gid, root); err != nil {
 		return err
+	}
+	if committed {
+		if err := savePayload(tx, gid, pub.originalPayload); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
