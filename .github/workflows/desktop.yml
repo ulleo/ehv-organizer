@@ -27,13 +27,12 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: '1.27.x'
-          cache-dependency-path: desktop/go.sum
+          cache-dependency-path: go.sum
       - run: npm ci
-      - run: npm run test:desktop
+      - run: npm test
       - name: 构建本地桌面应用
-        run: npm run package:desktop
+        run: npm run package
       - name: 验证桌面功能、产物启动、重开与旧库恢复
-        working-directory: desktop
         env:
           EHV_TEST_LAUNCH: '1'
         run: go test -count=1 ./...
