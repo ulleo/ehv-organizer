@@ -73,7 +73,8 @@ function createChapterDrafts(gid: string) {
   const drafts = reactive(new Map<number, { value: string; saving: boolean }>())
 
   function input(membership: () => Detail['series'][number]) {
-    return computed({
+    const saving = computed(() => drafts.get(membership().id)?.saving ?? false)
+    const chapter = computed({
       get() {
         const { id, chapter } = membership()
         return drafts.get(id)?.value ?? chapter
@@ -87,6 +88,7 @@ function createChapterDrafts(gid: string) {
         else drafts.set(id, { value, saving: false })
       },
     })
+    return { chapter, saving }
   }
 
   function receive(memberships: Detail['series']) {
