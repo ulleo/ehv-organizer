@@ -476,3 +476,58 @@ func TestDeepScanProtectsChangedPagesUntilConfirmedByTargetScan(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestIncompleteTargetScanKeepsDuplicateProtection(t *testing.T) {
+	root := t.TempDir()
+	s := emptyTargetLibrary(t, root)
+	for _, folder := range []string{"A", "B"} {
+		writeLegacy(t, filepath.Join(root, folder, "Book.cbz"), oldEntry{"ComicInfo.xml", currentXML, zip.Store}, oldEntry{"1.jpg", folder, zip.Store})
+	}
+	if got := targetScan(t, s); got.Review != 2 || got.Verified != 0 {
+		t.Fatal(got)
+	}
+	hidden := filepath.Join(root, "B")
+	saved := filepath.Join(t.TempDir(), "B")
+	if err := os.Rename(hidden, saved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(saved, hidden); err != nil {
+		t.Skip(err)
+	}
+	if got := targetScan(t, s); got.Unverified == 0 || got.Verified != 0 || got.New != 0 || got.Review != 1 {
+		t.Fatal("未完整复扫不应确认重复编号的归属", got)
+	}
+	if _, err := s.PrepareRemoval("ehv:42"); err == nil {
+		t.Fatal("存疑包不应允许移除")
+	}
+	if err := os.Remove(hidden); err != nil {
+		t.Fatal(err)
+	}
+	if got := targetScan(t, s); got.Verified != 1 || got.New != 1 {
+		t.Fatal(got)
+	}
+	if _, err := s.PrepareRemoval("ehv:42"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNewPackAtVacatedPathDoesNotInheritConflict(t *testing.T) {
+	s, p := packSetup(t)
+	path := filepath.Join(p.Kavita, ordinary)
+	priorCBZ(t, p.Kavita, ordinary, "ehv:42", "ehv:9")
+	if got := targetScan(t, s); got.Review != 1 || got.Verified != 0 {
+		t.Fatal(got)
+	}
+	if err := os.Rename(path, path+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if packed, err := s.Pack("ehv:42"); err != nil || packed.Path != ordinary {
+		t.Fatal(packed, err)
+	}
+	if _, err := s.PrepareRemoval("ehv:42"); err != nil {
+		t.Fatal("新包误继承了已移走文件的冲突", err)
+	}
+	if got := runScan(t, s, "deep_scanning", s.StartDeepScan); got.Result == nil || got.Result.Verified != 1 {
+		t.Fatal(got, got.Result)
+	}
+}

@@ -68,6 +68,10 @@ func (file targetCandidate) process(tx *sql.Tx, lib *cbz.Library, result *tasks.
 	}
 	var update targetUpdate
 	err := file.problem
+	if err == nil && result.Unverified > 0 {
+		// An inaccessible directory may still contain the conflicting copy.
+		err = checkReview(tx, file.dest)
+	}
 	if err == nil {
 		update, err = file.verify(tx, lib, result.Unverified == 0)
 	}
@@ -84,7 +88,7 @@ func (file targetCandidate) process(tx *sql.Tx, lib *cbz.Library, result *tasks.
 		}
 		update = targetUpdate{warning: err.Error()}
 	} else {
-		if _, err := tx.Exec("DELETE FROM config WHERE key=?", reviewKey(file.dest)); err != nil {
+		if _, err := clearReview(tx, file.dest); err != nil {
 			return err
 		}
 	}
@@ -278,8 +282,8 @@ func (inv targetInventory) checkRegistrations(tx *sql.Tx, lib *cbz.Library, resu
 			}
 			dest, err := lib.Resolve(r.gid, r.archive)
 			if err == nil {
-				var blocked bool
-				if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM config WHERE key=?)", reviewKey(dest)).Scan(&blocked); err != nil {
+				blocked, err := reviewPending(tx, dest)
+				if err != nil {
 					return err
 				}
 				if !blocked {
