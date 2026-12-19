@@ -5,7 +5,7 @@ import { getSeries } from './series'
 import LibraryBrowser from './LibraryBrowser.vue'
 
 vi.mock('./library', () => ({
-  searchManga: vi.fn(), getDetail: vi.fn(), loadTree: vi.fn(),
+  searchManga: vi.fn(), searchByTag: vi.fn(), getDetail: vi.fn(), loadTree: vi.fn(),
 }))
 vi.mock('./series', () => ({ getSeries: vi.fn() }))
 
@@ -132,6 +132,89 @@ const folders: library.TreeNode[] = [
     ] },
   ] },
 ]
+
+test('从列表点作者后精确查全库，翻页、刷新和状态筛选保留标签，清除后恢复普通搜索', async () => {
+  const key = { namespace: 'artist', name: 'alpha' }
+  const ordinary = vi.mocked(library.searchManga).mockClear().mockResolvedValue(page)
+  const exact = vi.mocked(library.searchByTag).mockClear().mockImplementation(async (number, _, status) => {
+    const items = [a, b].filter(item => !status || item.status === status)
+    return { ...page, total: items.length, page: number, page_size: 1, items: items.slice(number - 1, number) }
+  })
+  vi.mocked(library.getDetail).mockResolvedValue(detail)
+  const view = mount(LibraryBrowser, { props: { initial: { ...page, writable: true } } })
+  await view.get('[aria-label="搜索标题"]').setValue('旧关键词')
+  await click(view, '已整理')
+  await click(view, '四季')
+  await view.get('button[aria-label="查找 artist:alpha"]').trigger('click')
+  await flushPromises()
+  expect(exact).toHaveBeenCalledWith(1, key, '')
+  expect(view.find('aside').exists()).toBe(false)
+  expect(view.get('[aria-label="标签筛选"]').text()).toContain('作者 · 甲 (alpha)')
+  expect(view.text()).toContain('1 / 2')
+  await click(view, '下一页')
+  expect(view.text()).toContain('另一册')
+  await view.vm.refresh()
+  expect(exact.mock.calls.slice(1)).toEqual([[2, key, ''], [2, key, '']])
+  await click(view, '已入库')
+  expect(exact).toHaveBeenLastCalledWith(1, key, 'packed')
+  expect(view.text()).toContain('1 / 1')
+  await click(view, '清除筛选')
+  expect(view.find('[aria-label="标签筛选"]').exists()).toBe(false)
+  expect(view.get<HTMLInputElement>('[aria-label="搜索标题"]').element.value).toBe('')
+  expect(ordinary.mock.calls).toEqual([[1, '旧关键词', 'organized'], [1, '', '']])
+  view.unmount()
+})
+
+test('从树里点同名社团切回列表，保留树筛选，清除后迟到的标签结果不会覆盖普通列表', async () => {
+  const late = deferred<library.Page>()
+  const exact = vi.mocked(library.searchByTag).mockClear().mockReturnValueOnce(late.promise)
+  vi.mocked(library.searchManga).mockResolvedValue(page)
+  vi.mocked(library.loadTree).mockResolvedValue(folders)
+  vi.mocked(library.getDetail).mockResolvedValue({
+    ...detail, tags: [...detail.tags, { ...detail.tags[0], id: 9, namespace: 'group', display_name: '甲社' }],
+  })
+  const view = mount(LibraryBrowser, { props: { initial: page } })
+  await click(view, '四季')
+  await click(view, '目录树')
+  await view.get('[aria-label="搜索目录树"]').setValue(a.gid)
+  await view.get('[aria-label="目录树状态"]').setValue('organized')
+  await click(view, 'Ch.1 春')
+  await view.get('button[aria-label="查找 group:alpha"]').trigger('click')
+  expect(exact).toHaveBeenCalledWith(1, { namespace: 'group', name: 'alpha' }, '')
+  expect(view.find('aside').exists()).toBe(false)
+  expect(view.find('[aria-label="漫画列表"]').exists()).toBe(false)
+  expect(view.get('[aria-label="标签筛选"]').text()).toContain('社团 · 甲社 (alpha)')
+  await click(view, '清除筛选')
+  late.resolve({ ...page, total: 0, items: [] })
+  await flushPromises()
+  expect(view.get('[aria-label="漫画列表"]').text()).toContain('另一册')
+  await click(view, '目录树')
+  expect(view.get<HTMLInputElement>('[aria-label="搜索目录树"]').element.value).toBe(a.gid)
+  expect(view.get<HTMLSelectElement>('[aria-label="目录树状态"]').element.value).toBe('organized')
+  view.unmount()
+})
+
+test('列表内可改查语言、Cosplayer 和其他标签，查询失败时不显示上一个标签的结果', async () => {
+  const tags = ['language', 'cosplayer', 'character'].map((namespace, id) => ({
+    ...detail.tags[0], id: id + 1, namespace,
+  }))
+  vi.mocked(library.getDetail).mockResolvedValue({ ...detail, tags })
+  vi.mocked(library.searchManga).mockResolvedValue(page)
+  const exact = vi.mocked(library.searchByTag).mockClear().mockResolvedValue(page)
+  const view = mount(LibraryBrowser, { props: { initial: page } })
+  for (const { namespace, name } of tags) {
+    if (namespace === 'character') exact.mockRejectedValueOnce(new Error('无法读取整理库'))
+    await click(view, '四季')
+    await view.get(`button[aria-label="查找 ${namespace}:${name}"]`).trigger('click')
+    await flushPromises()
+    expect(exact).toHaveBeenLastCalledWith(1, { namespace, name }, '')
+  }
+  expect(view.get('[role="alert"]').text()).toContain('无法读取整理库')
+  expect(view.find('[aria-label="漫画列表"]').exists()).toBe(false)
+  await click(view, '清除筛选')
+  expect(view.get('[aria-label="漫画列表"]').text()).toContain('四季')
+  view.unmount()
+})
 
 test('目录树按完整 GID 临时展开路径，纯数字仍能匹配标题，状态筛选仍生效', async () => {
   vi.mocked(library.loadTree).mockResolvedValue(folders)

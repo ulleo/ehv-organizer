@@ -141,31 +141,35 @@ test.each([false, true])('详情分组展示作者、社团、Cosplayer、语言
   const rest = detail.get('[aria-label="其他标签"]')
   expect(rest.text()).toContain('character:林 (lin)')
   expect(rest.text()).not.toMatch(/alpha|beta|circle|alex|translated/)
-  expect(authors.findAll('button')).toHaveLength(0)
+  expect(authors.findAll('button[aria-label^="查找 "]')).toHaveLength(2)
+  expect(detail.findAll('button[aria-label^="查找 "]')).toHaveLength(6)
+  expect(authors.find('[aria-label="添加作者"]').exists()).toBe(false)
   expect(authors.text()).toContain('手动')
   if (writable) {
     await click(view, '编辑')
-    expect(authors.findAll('button')).toHaveLength(4)
+    expect(detail.find('[aria-label^="查找 "]').exists()).toBe(false)
+    expect(authors.findAll('button[aria-label^="移除 "]')).toHaveLength(2)
+    expect(authors.find('[aria-label="添加作者"]').exists()).toBe(true)
     await click(view, '返回浏览')
-    expect(authors.findAll('button')).toHaveLength(0)
+    expect(authors.findAll('button[aria-label^="查找 "]')).toHaveLength(2)
   }
 })
 
 test('空标签组不从目录名或作品语言推断，增删作者立刻反映在草稿里', async () => {
   const view = await openEditor()
   for (const group of ['作者', '社团', 'Cosplayer', '语言标签']) {
-    expect(view.get('[aria-label="' + group + '"]').text()).toBe('未设置')
+    expect(view.get('[aria-label="' + group + '"]').text()).toContain('未设置')
   }
   expect(view.get('[aria-label="其他标签"]').text()).toBe('暂无其他标签')
   await addTag(view, '图南')
   expect(view.get('[aria-label="作者"]').text()).toContain('图南')
   await view.get('[aria-label="移除 artist:图南"]').trigger('click')
-  expect(view.get('[aria-label="作者"]').text()).toBe('未设置')
+  expect(view.get('[aria-label="作者"]').text()).toContain('未设置')
   expect(library.saveManga).not.toHaveBeenCalled()
 })
 
 function artistNames(view: VueWrapper) {
-  return view.get('[aria-label="作者"]').findAll('span[title]').map(el => el.text())
+  return view.get('[aria-label="作者"]').findAll('.tag-text').map(el => el.text())
 }
 
 async function addTag(view: VueWrapper, name: string, namespace = 'artist') {
@@ -173,6 +177,73 @@ async function addTag(view: VueWrapper, name: string, namespace = 'artist') {
   await value(view, '标签名称').setValue(name)
   await view.get('aside form').trigger('submit')
 }
+
+test('在四组内直接添加，原有标签保留，只有点保存后才写入', async () => {
+  const view = await openEditor({ ...book, tags: [automatic] })
+  const keys = [{ namespace: 'artist', name: automatic.name }]
+  for (const [label, ns, name] of [
+    ['作者', 'artist', 'beta'], ['社团', 'group', 'new group'],
+    ['Cosplayer', 'cosplayer', 'alice'], ['语言标签', 'language', 'chinese'],
+  ]) {
+    await value(view, '添加' + label).trigger('click')
+    await value(view, label + '名称').setValue(' ' + name + ' ')
+    await view.get('[aria-label="' + label + '"] form').trigger('submit')
+    expect(view.get('[aria-label="' + label + '"]').text()).toContain(name)
+    expect(view.find('[aria-label="' + label + '名称"]').exists()).toBe(false)
+    keys.push({ namespace: ns, name })
+  }
+  expect(value(view, '命名空间').element.value).toBe('')
+  expect(library.saveManga).not.toHaveBeenCalled()
+  vi.mocked(library.saveManga).mockResolvedValueOnce({ ...book, tags: keys.map((k, i) => ({ ...manual, ...k, id: i + 1 })) })
+  await click(view, '保存修改')
+  expect(library.saveManga).toHaveBeenCalledWith(book.gid, { tags: keys, original_tags: keys.slice(0, 1) })
+  expect(view.find('[aria-label="查找 group:new group"]').exists()).toBe(true)
+})
+
+test('按组联想译名，选择时用原名，重复添加不覆盖其他输入框的草稿', async ({ onTestFinished }) => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  onTestFinished(() => { vi.useRealTimers() })
+  const view = await openEditor()
+  await value(view, '标签名称').setValue('通用输入')
+  await value(view, '添加社团').trigger('click')
+  await value(view, '社团名称').setValue('社团草稿')
+  await value(view, '添加作者').trigger('click')
+  vi.mocked(library.searchTags).mockImplementation(async (_, ns) => ns === 'artist' ? [suggestion] : [])
+  const field = value(view, '作者名称')
+  await field.trigger('focus')
+  await field.setValue('小暑')
+  await vi.advanceTimersByTimeAsync(220)
+  expect(library.searchTags).toHaveBeenCalledWith('小暑', 'artist')
+  expect(view.get('[aria-label="作者"] [role="option"]').text()).toContain('小暑 (homura)')
+  await field.trigger('keydown', { key: 'Enter' })
+  expect(artistNames(view)).toEqual(['小暑 (homura)'])
+  await value(view, '添加作者').trigger('click')
+  await value(view, '作者名称').setValue('homura')
+  await view.get('[aria-label="作者"] form').trigger('submit')
+  expect(view.text()).toContain('标签已存在')
+  expect(artistNames(view)).toEqual(['小暑 (homura)'])
+  await value(view, '取消添加作者').trigger('click')
+  expect(value(view, '社团名称').element.value).toBe('社团草稿')
+  expect(value(view, '标签名称').element.value).toBe('通用输入')
+})
+
+test('行内未添加的标签在切书和保存其他字段后仍可继续，放弃修改会清空', async () => {
+  const view = await openEditor()
+  await value(view, '添加作者').trigger('click')
+  await value(view, '作者名称').setValue('作者草稿')
+  await click(view, '另一册')
+  await click(view, '原题')
+  expect(value(view, '作者名称').element.value).toBe('作者草稿')
+  await value(view, '备注').setValue('保存备注')
+  vi.mocked(library.saveManga).mockResolvedValueOnce({ ...book, notes: '保存备注' })
+  await click(view, '保存修改')
+  expect(view.text()).toContain('标签尚未添加')
+  expect(value(view, '作者名称').element.value).toBe('作者草稿')
+  await click(view, '放弃修改')
+  await click(view, '编辑')
+  await value(view, '添加作者').trigger('click')
+  expect(value(view, '作者名称').element.value).toBe('')
+})
 
 test('放弃只清除当前作品的本地草稿，恢复最新内容并保留已更新的标签来源', async () => {
   const original = { ...book, tags: [automatic], series: [{ id: 4, name: '四季', chapter: '1' }] }

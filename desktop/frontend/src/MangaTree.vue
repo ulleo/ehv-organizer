@@ -11,7 +11,7 @@ try {
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef } from 'vue'
-import { loadTree, moveToFolder, type TreeNode } from './library'
+import { loadTree, moveToFolder, type Tag, type TreeNode } from './library'
 import { addMembers } from './series'
 import SeriesPanel from './SeriesPanel.vue'
 import DirectoryPanel from './DirectoryPanel.vue'
@@ -21,7 +21,7 @@ import { useLibraryViews } from './editor'
 import { states } from './status'
 
 const props = defineProps<{ keyword: string; status: TreeNode['status']; focusGid?: string }>()
-const emit = defineEmits<{ clearKeyword: []; clearStatus: [] }>()
+const emit = defineEmits<{ clearKeyword: []; clearStatus: []; searchTag: [tag: Tag] }>()
 const roots = shallowRef<TreeNode[]>()
 const selected = shallowRef<TreeNode>()
 const tree = ref<HTMLElement>()
@@ -263,7 +263,7 @@ onUnmounted(endDrag)
     <span class="h-10 w-1 rounded-full bg-slate-300 group-hover:bg-teal-600 group-focus:bg-teal-600"></span>
   </div>
   <MangaDetail v-if="selected?.gid" :key="selected.gid" class="flex-1" :gid="selected.gid" locate
-               @locate="showManga(selected.gid)" @close="selected = undefined" />
+               @locate="showManga(selected.gid)" @search-tag="emit('searchTag', $event)" @close="selected = undefined" />
   <section v-else class="min-w-0 flex-1 overflow-auto rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
     <template v-if="selected">
       <span class="text-sm text-slate-600">{{ selected.series_id ? '系列' : '目录' }}</span>

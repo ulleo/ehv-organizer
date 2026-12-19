@@ -81,6 +81,51 @@ func TestSearchBothTitlesAndKeepLibraryCounts(t *testing.T) {
 			}
 		}
 	}
+	page, err = books.SearchByTag(1, library.TagKey{Namespace: "artist", Name: "Test"}, "")
+	if err != nil || page.Total != 0 || page.Stats != counts {
+		t.Fatalf("无标签表的只读库应返回空页和全库统计，得到 %+v, %v", page, err)
+	}
+}
+
+func TestSearchByTagMatchesOnlyExactLinkedKeys(t *testing.T) {
+	books := openBrowsingSample(t, `
+      WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<21)
+      INSERT INTO manga (gid,title,status,updated_at)
+      SELECT 'ehv:' || n, '春', CASE WHEN n=21 THEN 'packed' ELSE 'pending' END, '2026-01-01' FROM seq;
+      INSERT INTO tag_definitions VALUES
+        (1,'artist','alpha','甲'),(2,'group','alpha','甲'),(3,'artist','beta','甲'),
+        (4,'artist','alphabet',NULL),(5,'artist','Alpha',NULL),
+        (6,'language','japanese','日语'),(7,'cosplayer','alpha','甲'),(8,'custom','alpha','甲');
+      INSERT INTO tags (manga_gid,tag_def_id) SELECT gid,1 FROM manga;
+      INSERT INTO manga (gid,title,status,updated_at) VALUES
+        ('ehv:22','alpha','packed','2026-12-01'),('ehv:23','夏','packed','2026-12-02'),
+        ('ehv:24','秋','packed','2026-12-03'),('ehv:25','冬','packed','2026-12-04');
+      UPDATE manga SET language='japanese' WHERE gid='ehv:22';
+      INSERT INTO tags (manga_gid,tag_def_id,origin) VALUES
+        ('ehv:1',1,'manual'),('ehv:22',2,NULL),('ehv:23',3,NULL),('ehv:24',4,NULL),('ehv:25',5,NULL),
+        ('ehv:23',6,NULL),('ehv:24',7,NULL),('ehv:25',8,'manual');`)
+	counts := library.Stats{Total: 25, Pending: 20, Packed: 5}
+	for _, tc := range []struct {
+		namespace, name, status string
+		number, total, count    int
+		first                   string
+	}{
+		{"artist", "alpha", "", 1, 21, 20, "ehv:1"},
+		{"artist", "alpha", "", 2, 21, 1, "ehv:21"},
+		{"artist", "alpha", "packed", 1, 1, 1, "ehv:21"},
+		{"group", "alpha", "", 1, 1, 1, "ehv:22"},
+		{"language", "japanese", "", 1, 1, 1, "ehv:23"},
+		{"cosplayer", "alpha", "", 1, 1, 1, "ehv:24"},
+		{"custom", "alpha", "", 1, 1, 1, "ehv:25"},
+		{"artist", "甲", "", 1, 0, 0, ""},
+	} {
+		key := library.TagKey{Namespace: tc.namespace, Name: tc.name}
+		page, err := books.SearchByTag(tc.number, key, tc.status)
+		if err != nil || page.Page != tc.number || page.Total != tc.total || page.Stats != counts ||
+			len(page.Items) != tc.count || tc.count > 0 && page.Items[0].GID != tc.first {
+			t.Fatalf("精确标签筛选 %+v = %+v, %v", tc, page, err)
+		}
+	}
 }
 
 func TestSearchExactGIDBeforePagination(t *testing.T) {

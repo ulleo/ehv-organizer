@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { recordView } from './bridge'
-import { searchManga, type Page } from './library'
-import { provideLibraryViews } from './editor'
+import { searchByTag, searchManga, type Page, type Tag, type TagKey } from './library'
+import { provideLibraryViews, tagHeading, tagLabel } from './editor'
 import { states } from './status'
 import MangaTree from './MangaTree.vue'
 import MangaDetail from './MangaDetail.vue'
@@ -13,6 +13,8 @@ const page = ref(props.initial)
 const status = ref<keyof typeof states | ''>('')
 const title = ref('')
 const appliedTitle = ref('')
+const tagFilter = ref<{ key: TagKey; label: string }>()
+const changingTag = ref(false)
 const tree = ref(false)
 const treeKeyword = ref('')
 const treeStatus = ref<keyof typeof states | ''>('')
@@ -44,12 +46,15 @@ async function search(number = 1, keyword = title.value, keepDetail = false) {
   busy.value = true
   error.value = ''
   try {
-    const result = await searchManga(number, keyword, status.value)
+    const result = tagFilter.value
+      ? await searchByTag(number, tagFilter.value.key, status.value)
+      : await searchManga(number, keyword, status.value)
     if (current !== request) return
     if (!keepDetail) selected.value = ''
     query = { number: result.page, keyword, keepDetail: true }
     page.value = result
     appliedTitle.value = keyword
+    changingTag.value = false
   } catch (cause) {
     if (current === request) error.value = cause instanceof Error ? cause.message : '无法搜索，请重试。'
   } finally {
@@ -61,6 +66,18 @@ function filter(key: keyof typeof counters) {
   tree.value = false
   status.value = key === 'total' ? '' : key
   search()
+}
+
+function filterByTag(tag?: Tag) {
+  // Don't show an earlier result under the new tag if the request is slow or fails.
+  changingTag.value = true
+  selected.value = ''
+  title.value = appliedTitle.value = ''
+  tagFilter.value = tag && {
+    key: { namespace: tag.namespace, name: tag.name },
+    label: tagHeading(tag.namespace) + ' · ' + tagLabel(tag),
+  }
+  filter('total')
 }
 
 function showTree(gid = '') {
@@ -85,12 +102,18 @@ function clearTreeFilters() {
       </button>
     </nav>
     <div class="flex items-center gap-3">
-      <nav aria-label="浏览方式" class="flex rounded-lg border border-slate-200 bg-white">
+      <nav aria-label="浏览方式" class="flex shrink-0 rounded-lg border border-slate-200 bg-white">
         <button :class="{ primary: !tree }" :aria-pressed="!tree" @click="tree = false">漫画列表</button>
         <button :class="{ primary: tree }" :aria-pressed="tree" @click="showTree()">目录树</button>
       </nav>
-      <span v-if="!tree" class="text-sm text-slate-600" aria-live="polite">共 {{ page.total }} 本</span>
-      <form v-if="!tree" role="search" class="ml-auto flex items-center gap-2" @submit.prevent="search()">
+      <span v-if="!tree && !changingTag" class="shrink-0 text-sm text-slate-600" aria-live="polite">共 {{ page.total }} 本</span>
+      <span v-else-if="!tree && busy" class="shrink-0 text-sm text-slate-600" role="status">正在搜索…</span>
+      <div v-if="!tree && tagFilter" role="search" aria-label="标签筛选" class="ml-auto flex min-w-0 items-center gap-2">
+        <span class="truncate rounded-lg border border-teal-200 bg-teal-50 px-3 py-2 text-sm font-medium text-teal-900"
+              :title="tagFilter.label">{{ tagFilter.label }}</span>
+        <button type="button" class="shrink-0 text-teal-800" @click="filterByTag()">清除筛选</button>
+      </div>
+      <form v-else-if="!tree" role="search" class="ml-auto flex items-center gap-2" @submit.prevent="search()">
         <button v-if="title || status || appliedTitle" type="button" class="text-teal-800" @click="title = ''; filter('total')">清除筛选</button>
         <input v-model="title" type="search" aria-label="搜索标题" placeholder="GID、标题、作者、社团或标签" :title="searchHint"
                class="w-60 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:outline-teal-700">
@@ -111,14 +134,14 @@ function clearTreeFilters() {
     </div>
     <div v-if="tree" class="flex min-h-0 flex-1">
       <MangaTree :keyword="treeKeyword" :status="treeStatus" :focus-gid="focusGid"
-                 @clear-keyword="treeKeyword = ''" @clear-status="treeStatus = ''" />
+                 @clear-keyword="treeKeyword = ''" @clear-status="treeStatus = ''" @search-tag="filterByTag" />
     </div>
     <p v-if="error" role="alert" class="text-sm text-rose-800">{{ error }}</p>
-    <div v-if="!tree" class="flex min-h-0 flex-1 gap-4">
+    <div v-if="!tree && !changingTag" class="flex min-h-0 flex-1 gap-4">
       <MangaList :key="page.page" :data="page" :busy="busy" :selected="selected"
                  @change-page="search($event, appliedTitle)" @select="selected = $event" />
       <MangaDetail v-if="selected" :key="selected" :gid="selected" class="w-[42%]" locate
-                   @locate="showTree(selected)" @close="selected = ''" />
+                   @locate="showTree(selected)" @search-tag="filterByTag" @close="selected = ''" />
     </div>
   </section>
 </template>

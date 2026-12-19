@@ -33,7 +33,7 @@ func buildID() string {
 // Do not pass call arguments, return values, arbitrary error strings or the
 // contents of WebView events to the file writer.
 var actions = strings.Fields(`
-	Open Search Detail VisitGallery Tree TagNamespaces SearchTags SetTagManual SaveManga
+	Open Search SearchByTag Detail VisitGallery Tree TagNamespaces SearchTags SetTagManual SaveManga
 	Pack Organize MoveToTag MoveManga StartOrganize StartFetchTags StartBatchPack
 	StartPackAll StartScan StartDeepScan TaskProgress TaskSeen CreateSeries ListSeries AddSeriesMembers
 	Series UpdateSeries RemoveSeriesMember DeleteSeries ReorderSeries DetectSeries
