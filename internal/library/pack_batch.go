@@ -88,8 +88,6 @@ func (disk packStorage) runBatch(pool *sql.DB, p Paths, report tasks.Report, gid
 		db.preloadTags(p)
 	}
 	var writers packWriters
-	var ahead []*packJob
-	var plannedWith *cbz.Catalog
 	tracker := packTracker{
 		update: disk.Progress, start: started, sample: started, total: r.Total,
 		state: tasks.PackProgress{All: all, Stage: "checking"},
@@ -99,13 +97,9 @@ func (disk packStorage) runBatch(pool *sql.DB, p Paths, report tasks.Report, gid
 		if disk.Progress != nil {
 			tracker.processed(r)
 		}
-		var job *packJob
-		if len(ahead) > 0 {
-			job, ahead = ahead[0], ahead[1:]
-		}
-		// A trigger or external commit may change any book's reservations,
-		// even if this title and its metadata are unchanged.
-		if job != nil && !job.reusable(db, p, plannedWith) {
+		job, reusable := db.takeStaged(p)
+		if job != nil && !reusable {
+			stats.Replanned++
 			stats.addWork(i+1, job)
 			if issue := errors.Join(job.tempErr, job.close(p)); issue != nil {
 				r.Warnings = append(r.Warnings, gid+"："+issue.Error())
@@ -117,13 +111,9 @@ func (disk packStorage) runBatch(pool *sql.DB, p Paths, report tasks.Report, gid
 		if job != nil {
 			book = job.book
 		} else {
-			book, err = db.loadBook(db, p, gid)
-		}
-		if job == nil && err == nil && book.Status == "packed" {
-			if db.verified == nil {
-				db.verified, err = db.checkPaths(db, p)
-			}
-			if err == nil && reviewArchive(db.verified, book, "", skipPacking).verified {
+			var skip bool
+			book, skip, err = db.batchBook(p, gid)
+			if skip {
 				r.Skipped++
 				continue
 			}
@@ -131,20 +121,11 @@ func (disk packStorage) runBatch(pool *sql.DB, p Paths, report tasks.Report, gid
 		if book.SeriesCount > 1 {
 			r.Warnings = append(r.Warnings, fmt.Sprintf("%s：属于 %d 个系列，打包仅采用第一个", gid, book.SeriesCount))
 		}
-		// Even a failed repair can change reservations. Only share a snapshot
-		// across consecutive read-only checks.
-		db.verified = nil
 		if job == nil && err == nil {
 			job, err = disk.startPack(db, p, book)
 			if err == nil {
-				group := []*packJob{job}
-				// A replanned item must not disturb the rest of the staged group.
-				if len(ahead) == 0 && job.independent() {
-					plannedWith = db.catalog
-					group = disk.planGroup(db, p, job, gids[i+1:])
-					ahead = group[1:]
-					stats.Prefetched += len(ahead)
-				}
+				group := db.planGroup(p, job, gids[i+1:])
+				stats.Prefetched += len(group) - 1
 				if disk.Progress != nil {
 					tracker.begin(i, group)
 				}
@@ -156,7 +137,7 @@ func (disk packStorage) runBatch(pool *sql.DB, p Paths, report tasks.Report, gid
 		var result *PackResult
 		if err == nil {
 			if disk.Progress != nil && tracker.state.Stage != "publishing" {
-				tracker.publish(i, len(ahead)+1)
+				tracker.publish(i, len(db.ahead)+1)
 			}
 			result, err = job.finish(db, p)
 			stats.addWork(i+1, job)
@@ -189,9 +170,19 @@ func (j *packJob) independent() bool {
 		(j.book.PackedPath == "" || j.book.PackedPath == j.target.rel)
 }
 
+// A rejected job is returned to the batch owner for cleanup and accounting.
+func (db *packSession) takeStaged(p Paths) (*packJob, bool) {
+	if len(db.ahead) == 0 {
+		return nil, false
+	}
+	job := db.ahead[0]
+	db.ahead = db.ahead[1:]
+	return job, db.reusable(job, p)
+}
+
 // An external copy may have restored a missing CBZ since planning. In that
 // case check it from scratch, including the ordinary packed/skip decision.
-func (j *packJob) reusable(db *packSession, p Paths, plannedWith *cbz.Catalog) bool {
+func (db *packSession) reusable(j *packJob, p Paths) bool {
 	_, err := os.Lstat(j.target.dest)
 	if !os.IsNotExist(err) {
 		return false
@@ -199,7 +190,7 @@ func (j *packJob) reusable(db *packSession, p Paths, plannedWith *cbz.Catalog) b
 	if db.refresh(db, p) != nil {
 		return false
 	}
-	if db.catalog == plannedWith {
+	if db.catalog == db.plannedWith {
 		return true
 	}
 	// A failure or trigger invalidates the snapshot, not necessarily the CBZ.
@@ -217,21 +208,26 @@ const syncGroupSize = 16
 
 // Stop at the first dependency. Its normal turn will see every preceding
 // commit or rollback, including any names that were freed or claimed.
-func (disk packStorage) planGroup(db *packSession, p Paths, first *packJob, remaining []string) []*packJob {
+func (db *packSession) planGroup(p Paths, first *packJob, remaining []string) []*packJob {
 	group := []*packJob{first}
-	catalog := db.catalog
+	// Replanning one book must not replace the rest of its staged group.
+	if len(db.ahead) > 0 || !first.independent() {
+		return group
+	}
+	db.plannedWith = db.catalog
+plan:
 	for _, gid := range remaining[:min(len(remaining), syncGroupSize-1)] {
 		book, err := db.loadBook(db, p, gid)
 		if err != nil {
 			break
 		}
-		next, err := disk.plan(db, p, book)
-		if err != nil || db.catalog != catalog || !next.independent() {
+		next, err := first.packStorage.plan(db, p, book)
+		if err != nil || db.catalog != db.plannedWith || !next.independent() {
 			break
 		}
 		for _, prev := range group {
 			if prev.book.GID == gid || safepath.Overlaps(prev.target.dest, next.target.dest) {
-				return group
+				break plan
 			}
 		}
 		if err := next.openTemp(); err != nil {
@@ -239,6 +235,7 @@ func (disk packStorage) planGroup(db *packSession, p Paths, first *packJob, rema
 		}
 		group = append(group, next)
 	}
+	db.ahead = group[1:]
 	return group
 }
 

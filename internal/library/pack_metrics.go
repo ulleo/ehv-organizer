@@ -19,6 +19,7 @@ type packMetrics struct {
 	PublishMS    float64        `json:"publish_ms"`
 	WaitMS       float64        `json:"wait_ms"`
 	Prefetched   int            `json:"prefetched"`
+	Replanned    int            `json:"replanned"`
 	Pages        int            `json:"pages"`
 	Bytes        int64          `json:"bytes"`
 	SlowestIndex int            `json:"slowest_index,omitempty"`

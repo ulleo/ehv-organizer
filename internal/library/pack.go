@@ -327,28 +327,12 @@ func (j *packJob) finish(db *packSession, p Paths) (result *PackResult, err erro
 	}
 	err = pub.publish()
 	if err == nil {
-		var update sql.Result
-		update, err = tx.Exec("UPDATE manga SET packed_path=?,status='packed',updated_at=strftime('%Y-%m-%d %H:%M:%f000','now') WHERE gid=?", rel, gid)
-		if err == nil {
-			if n, _ := update.RowsAffected(); n != 1 {
-				err = fmt.Errorf("整理记录已变化")
-			}
-		}
-	}
-	if err == nil && root != lib.Root() {
-		err = registerArchive(tx, gid, lib.Root())
-	}
-	if err == nil {
-		err = j.Commit(tx)
-		if err != nil {
-			j.stage = "commit"
-		}
+		err = db.commitArchive(tx, j, lib.Root())
 	}
 	if err != nil {
 		tx.Rollback()
 		return nil, pub.recover(db, p, book, err, false)
 	}
-	db.committed(book, rel, root != lib.Root())
 	lib, checkErr := db.checkPaths(db, p)
 	if checkErr != nil {
 		return nil, pub.recover(db, p, book, checkErr, true)

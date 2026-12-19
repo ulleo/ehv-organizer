@@ -3,6 +3,7 @@ package library
 import (
 	"context"
 	"database/sql"
+	"errors"
 
 	"github.com/ulleo/ehv-organizer/internal/cbz"
 )
@@ -15,6 +16,11 @@ type packSession struct {
 	verified         *cbz.Library // consecutive read-only verifications only
 	tags             cbz.TagIndex
 	version, changes int64
+
+	// Remaining jobs retain the catalog they were planned against, even
+	// if an earlier job in this group has to be prepared again.
+	ahead       []*packJob
+	plannedWith *cbz.Catalog
 }
 
 func (db *packSession) Query(q string, args ...any) (*sql.Rows, error) {
@@ -36,12 +42,31 @@ func (db *packSession) checkPaths(reader cbz.Reader, p Paths) (*cbz.Library, err
 	return db.catalog.Check(p.Kavita, p.protectedSources().other...)
 }
 
-func (db *packSession) committed(book cbz.Book, rel string, changedRoot bool) {
-	db.catalog.Reserve(book.GID, book.PackedPath, rel)
-	db.changes++ // UPDATE manga
-	if changedRoot {
-		db.changes++ // registerArchive
+// Record expected SQLite changes next to the writes. Unexpected rows (for
+// example from a trigger) still invalidate the catalog on the next check.
+func (db *packSession) commitArchive(tx *sql.Tx, job *packJob, root string) error {
+	book, rel := job.book, job.target.rel
+	update, err := tx.Exec("UPDATE manga SET packed_path=?,status='packed',updated_at=strftime('%Y-%m-%d %H:%M:%f000','now') WHERE gid=?", rel, book.GID)
+	if err != nil {
+		return err
 	}
+	if n, _ := update.RowsAffected(); n != 1 {
+		return errors.New("整理记录已变化")
+	}
+	expected := int64(1)
+	if job.originalRoot != root {
+		if err := registerArchive(tx, book.GID, root); err != nil {
+			return err
+		}
+		expected++
+	}
+	if err := job.Commit(tx); err != nil {
+		job.stage = "commit"
+		return err
+	}
+	db.catalog.Reserve(book.GID, book.PackedPath, rel)
+	db.changes += expected
+	return nil
 }
 
 // An unexpected change invalidates physical reservations and prefetched
@@ -87,4 +112,20 @@ func (db *packSession) loadBook(reader cbz.Reader, p Paths, gid string) (cbz.Boo
 		}
 	}
 	return db.tags.Load(reader, gid)
+}
+
+// Reuse a resolved library only across consecutive read-only verifications.
+// Even a failed attempt to repair a book can change the next reservation.
+func (db *packSession) batchBook(p Paths, gid string) (book cbz.Book, skip bool, err error) {
+	book, err = db.loadBook(db, p, gid)
+	if err == nil && book.Status == "packed" {
+		if db.verified == nil {
+			db.verified, err = db.checkPaths(db, p)
+		}
+		if err == nil && reviewArchive(db.verified, book, "", skipPacking).verified {
+			return book, true, nil
+		}
+	}
+	db.verified = nil
+	return book, false, err
 }
