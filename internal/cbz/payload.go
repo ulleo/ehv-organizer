@@ -53,21 +53,35 @@ func (p *Payload) Fingerprint() string {
 // The caller is responsible for checking ComicInfo and ownership separately.
 func PayloadFingerprint(z *zip.Reader) (string, error) {
 	var p Payload
-	image := false
-	for _, e := range z.File {
-		if strings.EqualFold(e.Name, "ComicInfo.xml") {
-			continue
-		}
-		if !e.Mode().IsRegular() {
-			return "", errors.New("CBZ 包含非普通文件条目")
-		}
-		image = image || ImageName(e.Name)
-		if err := CopyVerifiedEntry(p.Entry(e.Name), e); err != nil {
-			return "", err
-		}
+	image, err := verifyPayload(z, &p)
+	if err != nil {
+		return "", err
 	}
 	if !image {
 		return "", errors.New("CBZ 中没有图片")
 	}
 	return p.Fingerprint(), nil
+}
+
+// Legacy archives may contain directories. Only regular files contribute to
+// the fingerprint, in the same order in which a rebuild copies them.
+func verifyPayload(z *zip.Reader, p *Payload) (bool, error) {
+	image := false
+	for _, e := range z.File {
+		if strings.EqualFold(e.Name, "ComicInfo.xml") || e.Mode().IsDir() {
+			continue
+		}
+		if !e.Mode().IsRegular() {
+			return false, errors.New("CBZ 包含非普通文件条目")
+		}
+		image = image || ImageName(e.Name)
+		out := io.Discard
+		if p != nil {
+			out = p.Entry(e.Name)
+		}
+		if err := CopyVerifiedEntry(out, e); err != nil {
+			return false, err
+		}
+	}
+	return image, nil
 }

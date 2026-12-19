@@ -44,31 +44,32 @@ func decimal(digits string) string {
 	return strings.TrimLeft(cbz.ASCIIDigits(digits), "0")
 }
 
-func writeArchive(out io.Writer, book cbz.Book, prior archivePath, result *PackResult, requirePages bool, meter *archiveMeter, payload *cbz.Payload) error {
+func (j *packJob) writeArchive(out io.Writer, prior archivePath) error {
 	z := zip.NewWriter(out)
 	xml, err := z.Create("ComicInfo.xml")
 	if err != nil {
 		return err
 	}
-	if _, err := xml.Write(book.ComicInfo); err != nil {
+	if _, err := xml.Write(j.book.ComicInfo); err != nil {
 		return err
 	}
-	if err := writePayload(z, book, prior, result, requirePages, meter, payload); err != nil {
+	if err := j.writePayload(z, prior); err != nil {
 		return err
 	}
-	if result.Pages == 0 {
+	if j.result.Pages == 0 {
 		return errors.New("源目录没有可打包的文件，且没有可重建的 CBZ 内容")
 	}
 	return z.Close()
 }
 
-func writePayload(z *zip.Writer, book cbz.Book, prior archivePath, result *PackResult, requirePages bool, meter *archiveMeter, payload *cbz.Payload) error {
-	files, err := sourceFiles(book.SourcePath, result, meter)
+func (j *packJob) writePayload(z *zip.Writer, prior archivePath) error {
+	book, result := j.book, &j.result
+	files, err := sourceFiles(book.SourcePath, result, j.meter)
 	if err != nil {
 		return err
 	}
 	// Sidecars alone must never displace the only copy of the pages.
-	if requirePages && !slices.ContainsFunc(files, cbz.ImageName) {
+	if j.requirePages && !slices.ContainsFunc(files, cbz.ImageName) {
 		return errors.New("源目录没有图片，当前书库也未找到可确认归属的 CBZ，请核对原书库或完整副本。")
 	}
 	if prior.info != nil && !slices.ContainsFunc(files, cbz.ImageName) {
@@ -78,12 +79,12 @@ func writePayload(z *zip.Writer, book cbz.Book, prior archivePath, result *PackR
 		}
 		defer f.Close()
 		if len(files) == 0 {
-			return rebuildArchive(z, previous, result, meter, payload)
+			return j.rebuildArchive(z, previous)
 		}
 		for _, entry := range previous.File {
 			if !entry.FileInfo().IsDir() && cbz.ImageName(entry.Name) {
 				result.Skipped = append(result.Skipped, "源目录未找到图片，已沿用旧 CBZ 内容")
-				return rebuildArchive(z, previous, result, meter, payload)
+				return j.rebuildArchive(z, previous)
 			}
 		}
 	}
@@ -104,7 +105,7 @@ func writePayload(z *zip.Writer, book cbz.Book, prior archivePath, result *PackR
 		if err != nil {
 			return err
 		}
-		_, err = io.Copy(io.MultiWriter(page, payload.Entry(name)), f)
+		_, err = io.Copy(io.MultiWriter(page, j.payload.Entry(name)), f)
 		f.Close()
 		if err != nil {
 			return err
@@ -114,9 +115,9 @@ func writePayload(z *zip.Writer, book cbz.Book, prior archivePath, result *PackR
 	return nil
 }
 
-func rebuildArchive(z *zip.Writer, previous *zip.Reader, result *PackResult, meter *archiveMeter, payload *cbz.Payload) error {
-	result.Rebuild = true
-	if meter != nil {
+func (j *packJob) rebuildArchive(z *zip.Writer, previous *zip.Reader) error {
+	j.result.Rebuild = true
+	if meter := j.meter; meter != nil {
 		// Sidecars from the download directory are ignored when rebuilding.
 		meter.size = 0
 		for _, entry := range previous.File {
@@ -133,12 +134,16 @@ func rebuildArchive(z *zip.Writer, previous *zip.Reader, result *PackResult, met
 		if err != nil {
 			return err
 		}
-		if err := cbz.CopyVerifiedEntry(io.MultiWriter(page, payload.Entry(entry.Name)), entry); err != nil {
+		if entry.Mode().IsDir() {
+			continue
+		}
+		if !entry.Mode().IsRegular() {
+			return errors.New("CBZ 包含非普通文件条目")
+		}
+		if err := cbz.CopyVerifiedEntry(io.MultiWriter(page, j.payload.Entry(entry.Name)), entry); err != nil {
 			return err
 		}
-		if !entry.FileInfo().IsDir() {
-			result.Pages++
-		}
+		j.result.Pages++
 	}
 	return nil
 }

@@ -221,7 +221,7 @@ func (j *packJob) writeTemp(buffer *bufio.Writer) {
 		buffer.Reset(out)
 		out = buffer
 	}
-	err := writeArchive(out, j.book, prior, &j.result, j.requirePages, j.meter, &j.payload)
+	err := j.writeArchive(out, prior)
 	if err == nil && buffer != nil {
 		err = buffer.Flush()
 	}

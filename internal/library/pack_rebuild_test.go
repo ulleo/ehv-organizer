@@ -122,6 +122,15 @@ func TestPackRebuildMissingDownload(t *testing.T) {
 	if err != nil || d.Status != "packed" || d.PackedPath != ordinary || d.SourceExists {
 		t.Fatalf("重启复扫 %v %v", d, err)
 	}
+	if got := runScan(t, s, "deep_scanning", s.StartDeepScan); got.Result == nil || got.Result.Verified != 1 {
+		t.Fatalf("目录条目导致深度校验失败：%+v", got.Result)
+	}
+	if got := targetScan(t, s); got.Verified != 1 || got.Review != 0 {
+		t.Fatalf("目录条目导致目标扫描失败：%+v", got)
+	}
+	if plan, err := s.PrepareRemoval("ehv:42"); err != nil || plan.Warning == "" {
+		t.Fatal(plan, err)
+	}
 }
 
 func TestPackRebuildBadCRC(t *testing.T) {
