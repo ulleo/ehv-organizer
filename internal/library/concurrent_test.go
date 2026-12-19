@@ -135,6 +135,9 @@ func TestBrowseDuringTask(t *testing.T) {
 			if d, err := s.SaveManga("ehv:1", MangaEdit{Notes: new("已恢复")}); err != nil || d.Notes != "已恢复" {
 				t.Fatal(d, err)
 			}
+			if _, err := s.Series(-1); !errors.Is(err, missingSeries) {
+				t.Fatalf("不存在的系列应当查询失败，实际为 %v", err)
+			}
 			if page, err := s.Configure(other); err != nil || page.Total != 0 || s.Settings().Database != other.Paths.Database {
 				t.Fatal("任务结束后未能切库", page, err)
 			}
@@ -186,26 +189,25 @@ func checkPausedTask(s *Service, id, phase string, other Setup) error {
 // book until it closes, then the writer can checkpoint and remove the WAL.
 func holdWALSnapshot(t *testing.T, s *Service, release func(), finished <-chan struct{}) {
 	t.Helper()
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	view, err := s.openView()
+	_, err := readSnapshot(s, func(view sqliteReader) (struct{}, error) {
+		check := func() {
+			var count int
+			if err := view.QueryRow("SELECT count(*) FROM manga WHERE status='packed'").Scan(&count); err != nil || count != 1 {
+				t.Fatal("单次读取跨越了两个提交版本", count, err)
+			}
+		}
+		check()
+		release()
+		select {
+		case <-finished:
+			check()
+		case <-time.After(5 * time.Second):
+			t.Fatal("WAL 读事务阻塞了提交")
+		}
+		return struct{}{}, nil
+	})
 	if err != nil {
 		t.Fatal(err)
-	}
-	defer view.Close()
-	check := func() {
-		var count int
-		if err := view.QueryRow("SELECT count(*) FROM manga WHERE status='packed'").Scan(&count); err != nil || count != 1 {
-			t.Fatal("单次读取跨越了两个提交版本", count, err)
-		}
-	}
-	check()
-	release()
-	select {
-	case <-finished:
-		check()
-	case <-time.After(5 * time.Second):
-		t.Fatal("WAL 读事务阻塞了提交")
 	}
 }
 

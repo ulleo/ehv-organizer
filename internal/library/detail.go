@@ -38,14 +38,9 @@ type Membership struct {
 }
 
 func (s *Service) Detail(gid string) (*Detail, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	db, err := s.openView()
-	if err != nil {
-		return nil, err
-	}
-	d, err := readDetail(db, gid)
-	db.Close()
+	d, err := readSnapshot(s, func(db sqliteReader) (*Detail, error) {
+		return readDetail(db, gid)
+	})
 	if err == nil {
 		d.checkSource()
 	}

@@ -38,14 +38,9 @@ type DetectedMember struct {
 }
 
 func (s *Service) DetectSeries(gids []string) (*SeriesPreview, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	db, err := s.openView()
-	if err != nil {
-		return nil, err
-	}
-	defer db.Close()
-	return detectSeries(db, s.path, gids)
+	return readSnapshot(s, func(db sqliteReader) (*SeriesPreview, error) {
+		return detectSeries(db, s.path, gids)
+	})
 }
 
 func detectSeries(db sqliteReader, path string, gids []string) (*SeriesPreview, error) {

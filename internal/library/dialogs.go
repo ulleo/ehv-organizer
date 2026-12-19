@@ -51,18 +51,17 @@ func (d *Dialogs) Reveal(value string) error {
 // repacking. Resolve the reservation with the same rules as the packer.
 func (d *Dialogs) RevealPacked(gid string) error {
 	s := d.Library
-	s.mu.RLock()
-	rel, root, catalog, err := s.packedLocation(gid)
-	current := s.current
-	s.mu.RUnlock()
+	location, err := readSnapshot(s, func(db sqliteReader) (packedLocation, error) {
+		return readPackedLocation(db, s.current, gid)
+	})
 	if err != nil {
 		return err
 	}
-	lib, err := catalog.Check(root, current.Export)
+	lib, err := location.catalog.Check(location.root, location.export)
 	if err != nil {
 		return err
 	}
-	path, err := lib.Resolve(gid, rel)
+	path, err := lib.Resolve(gid, location.rel)
 	if err != nil {
 		return err
 	}
@@ -73,20 +72,20 @@ func (d *Dialogs) RevealPacked(gid string) error {
 	return d.OpenFolder(parent)
 }
 
-func (s *Service) packedLocation(gid string) (string, string, *cbz.Catalog, error) {
-	db, err := s.openView()
-	if err != nil {
-		return "", "", nil, err
+type packedLocation struct {
+	rel, root, export string
+	catalog           *cbz.Catalog
+}
+
+func readPackedLocation(db sqliteReader, p Paths, gid string) (packedLocation, error) {
+	loc := packedLocation{export: p.Export}
+	err := db.QueryRow("SELECT coalesce(packed_path,''),"+rootQuery+" FROM manga WHERE gid=?2", initialArchiveRoot, gid).Scan(&loc.rel, &loc.root)
+	loc.root = cmp.Or(loc.root, p.Kavita)
+	if err != nil || loc.rel == "" || loc.root == "" {
+		return packedLocation{}, errors.New("未找到对应的书库，请先打开工作库并检查设置。")
 	}
-	defer db.Close()
-	var rel, root string
-	err = db.QueryRow("SELECT coalesce(packed_path,''),"+rootQuery+" FROM manga WHERE gid=?2", initialArchiveRoot, gid).Scan(&rel, &root)
-	root = cmp.Or(root, s.current.Kavita)
-	if err != nil || rel == "" || root == "" {
-		return "", "", nil, errors.New("未找到对应的书库，请先打开工作库并检查设置。")
-	}
-	catalog, err := cbz.ReadCatalog(db, s.current.Download)
-	return rel, root, catalog, err
+	loc.catalog, err = cbz.ReadCatalog(db, p.Download)
+	return loc, err
 }
 
 var galleryID = regexp.MustCompile(`^ehv:[0-9]+$`)
@@ -109,16 +108,11 @@ func (d *Dialogs) VisitGallery(gid string) error {
 }
 
 func (s *Service) galleryAddress(gid string) (string, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	db, err := s.openView()
-	if err != nil {
-		return "", err
-	}
-	defer db.Close()
-	var token string
-	if err := db.QueryRow("SELECT coalesce(token,'') FROM manga WHERE gid=?", gid).Scan(&token); err != nil || !galleryToken.MatchString(token) {
-		return "", errors.New("缺少有效的 EhViewer 元数据，请核对导出库并重新扫描。")
-	}
-	return "https://exhentai.org/g/" + strings.TrimPrefix(gid, "ehv:") + "/" + token, nil
+	return readSnapshot(s, func(db sqliteReader) (string, error) {
+		var token string
+		if err := db.QueryRow("SELECT coalesce(token,'') FROM manga WHERE gid=?", gid).Scan(&token); err != nil || !galleryToken.MatchString(token) {
+			return "", errors.New("缺少有效的 EhViewer 元数据，请核对导出库并重新扫描。")
+		}
+		return "https://exhentai.org/g/" + strings.TrimPrefix(gid, "ehv:") + "/" + token, nil
+	})
 }

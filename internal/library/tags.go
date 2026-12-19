@@ -13,13 +13,12 @@ type TagDefinition struct {
 }
 
 func (s *Service) TagDefinitions(namespace string) ([]TagDefinition, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	db, err := s.openView()
-	if err != nil {
-		return nil, err
-	}
-	defer db.Close()
+	return readSnapshot(s, func(db sqliteReader) ([]TagDefinition, error) {
+		return readTagDefinitions(db, namespace)
+	})
+}
+
+func readTagDefinitions(db sqliteReader, namespace string) ([]TagDefinition, error) {
 	rows, err := db.Query(`SELECT id,namespace,name,display_name,source FROM tag_definitions
         WHERE ?1='' OR namespace=?1 ORDER BY namespace,name`, namespace)
 	if err != nil {
@@ -38,13 +37,10 @@ func (s *Service) TagDefinitions(namespace string) ([]TagDefinition, error) {
 }
 
 func (s *Service) TagNamespaces() ([]string, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	db, err := s.openView()
-	if err != nil {
-		return nil, err
-	}
-	defer db.Close()
+	return readSnapshot(s, readTagNamespaces)
+}
+
+func readTagNamespaces(db sqliteReader) ([]string, error) {
 	rows, err := db.Query("SELECT DISTINCT namespace FROM tag_definitions ORDER BY namespace")
 	if err != nil {
 		return nil, err
@@ -93,13 +89,12 @@ func (s *Service) SearchTags(query, namespace string, limit int) ([]TagSuggestio
 	if query == "" || limit < 1 || limit > 50 {
 		return nil, errors.New("请输入标签名称，候选数须在 1 至 50 之间。")
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	db, err := s.openView()
-	if err != nil {
-		return nil, err
-	}
-	defer db.Close()
+	return readSnapshot(s, func(db sqliteReader) ([]TagSuggestion, error) {
+		return readTagSuggestions(db, query, namespace, limit)
+	})
+}
+
+func readTagSuggestions(db sqliteReader, query, namespace string, limit int) ([]TagSuggestion, error) {
 	// instr treats %, _ and backslashes literally. Preserve insertion order on ties.
 	rows, err := db.Query(`SELECT d.namespace,d.name,d.display_name,count(t.id) AS usage
         FROM tag_definitions d LEFT JOIN tags t ON t.tag_def_id=d.id

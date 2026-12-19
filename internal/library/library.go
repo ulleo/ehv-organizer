@@ -169,31 +169,24 @@ func openSQLite(path, options string) (*sql.DB, error) {
 	return sql.Open("sqlite", uri.String())
 }
 
-// Keep each response on one committed version, including multi-query reads
-// such as list + counts. Hold mu until Close so a new writer or library
-// switch cannot race an immutable reader. Live reads use a separate
-// connection and SQLite's normal locking, never immutable mode.
-type readView struct {
-	*sql.Tx
-	db *sql.DB
-}
-
-func (v *readView) Close() {
-	v.Rollback()
-	v.db.Close()
-}
-
-func (s *Service) openView() (*readView, error) {
+// readSnapshot keeps the active library and one committed version fixed for
+// the whole query. Close the transaction and connection before releasing mu.
+// Return the data needed for external I/O instead of holding a snapshot for it.
+func readSnapshot[T any](s *Service, query func(sqliteReader) (T, error)) (T, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var zero T
 	db, err := s.openReader()
 	if err != nil {
-		return nil, err
+		return zero, err
 	}
+	defer db.Close()
 	tx, err := db.Begin()
 	if err != nil {
-		db.Close()
-		return nil, err
+		return zero, err
 	}
-	return &readView{tx, db}, nil
+	defer tx.Rollback()
+	return query(tx)
 }
 
 func (s *Service) openReader() (*sql.DB, error) {
