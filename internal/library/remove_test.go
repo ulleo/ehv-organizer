@@ -235,10 +235,12 @@ BEGIN INSERT INTO fault VALUES('missing'); END;`)
 }
 
 func TestRemovalRejectsUncertainOwnership(t *testing.T) {
-	for _, mode := range []string{"重复候选", "描述重复", "编号矛盾", "归属缺失", "链接指向下载源", "硬链接", "缺包"} {
+	for _, mode := range []string{"同号换页", "重复候选", "描述重复", "编号矛盾", "归属缺失", "链接指向下载源", "硬链接", "缺包"} {
 		t.Run(mode, func(t *testing.T) {
 			s, p, path, bin := packedRemoval(t)
 			switch mode {
+			case "同号换页":
+				priorCBZ(t, p.Kavita, ordinary, "ehv:42")
 			case "重复候选":
 				if err := os.WriteFile(filepath.Join(p.Kavita, "copy.cbz"), readBytes(t, path), 0600); err != nil {
 					t.Fatal(err)
@@ -276,5 +278,56 @@ func TestRemovalRejectsUncertainOwnership(t *testing.T) {
 				t.Fatal(d, err)
 			}
 		})
+	}
+}
+
+func TestRemovalDescribesUncertainOriginal(t *testing.T) {
+	for _, mode := range []string{"原件离线", "空目录", "只有附件", "内容不一致"} {
+		t.Run(mode, func(t *testing.T) {
+			s, _, _, _ := packedRemoval(t)
+			source := t.TempDir()
+			var reason string
+			switch mode {
+			case "原件离线":
+				source = filepath.Join(source, "离线")
+				reason = "离线"
+			case "空目录":
+				reason = "空"
+			case "只有附件":
+				if err := os.WriteFile(filepath.Join(source, "说明.txt"), []byte("text"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				reason = "附件"
+			case "内容不一致":
+				if err := os.WriteFile(filepath.Join(source, "1.jpg"), []byte("another page"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				reason = "不一致"
+			}
+			editPack(t, s, "UPDATE manga SET source_path=?", source)
+			r, err := s.PrepareRemoval("ehv:42")
+			if err != nil || !strings.Contains(r.Warning, reason) {
+				t.Fatal(r, err)
+			}
+		})
+	}
+}
+
+func TestRemovalRefusesPartialRegistrationRelease(t *testing.T) {
+	s, _, path, bin := packedRemoval(t)
+	old := readBytes(t, path)
+	editPack(t, s, `CREATE TRIGGER refuse BEFORE DELETE ON config WHEN OLD.key LIKE 'desktop.archive_payload:%' BEGIN SELECT RAISE(IGNORE); END;`)
+	r, err := s.PrepareRemoval("ehv:42")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := s.RemoveArchive(r.GID, r.Confirmation); err == nil || res.Removed || !strings.Contains(err.Error(), "登记") {
+		t.Fatal("登记未完整释放却报告成功", res, err)
+	}
+	if _, err := os.Stat(bin); !os.IsNotExist(err) || !bytes.Equal(old, readBytes(t, path)) {
+		t.Fatal("登记失败仍回收", err)
+	}
+	if d, err := s.Detail(r.GID); err != nil || d.PackedPath != ordinary || d.Status != "packed" {
+		t.Fatal(d, err)
 	}
 }

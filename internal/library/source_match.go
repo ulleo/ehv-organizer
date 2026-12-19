@@ -38,7 +38,10 @@ func sourceFingerprint(path string) (string, error) {
 		}
 	}
 	if !image {
-		return "", errors.New("下载目录没有图片")
+		if len(files) == 0 {
+			return "", errors.New("下载目录为空或没有可打包的文件")
+		}
+		return "", errors.New("下载目录只有附件，没有图片")
 	}
 	return p.Fingerprint(), nil
 }

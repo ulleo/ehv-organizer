@@ -30,11 +30,14 @@ func (plan *removalPlan) execute(tx *sql.Tx, p Paths, recycle func(string) (stri
 		return err
 	}
 	defer dir.Close()
-	file := removalFile{removalPlan: plan, dir: dir, parent: parent, name: filepath.Base(plan.Path), backup: ".ehv-" + rand.Text() + ".bak", protected: p.protectedSources()}
+	file := removalFile{
+		removalPlan: plan, dir: dir, parent: parent, name: filepath.Base(plan.Path),
+		backup: ".ehv-" + rand.Text() + ".bak", protected: p.protectedSources(),
+	}
 	if err := file.prepare(); err != nil {
 		return fmt.Errorf("无法安全暂存，文件和登记保留。%w", err)
 	}
-	if !file.original() || !file.safe() {
+	if !file.safe() || !file.backupIntact() || !file.original() {
 		return errors.Join(errRemovalChanged, file.cleanup())
 	}
 	var dest string
@@ -77,6 +80,11 @@ func (f *removalFile) safe() bool {
 func (f *removalFile) original() bool {
 	info, err := f.dir.Lstat(f.name)
 	return err == nil && sameVersion(info, f.archive.info) && singleLink(f.Path, info)
+}
+
+func (f *removalFile) backupIntact() bool {
+	info, err := f.dir.Lstat(f.backup)
+	return err == nil && sameVersion(info, f.copy) && singleLink(filepath.Join(f.parent, f.backup), info)
 }
 
 func (f *removalFile) prepare() error {
@@ -130,8 +138,7 @@ func (f *removalFile) recover() string {
 			}
 			return "原文件仍在，请核对 " + f.Path
 		}
-		info, err := f.dir.Lstat(f.backup)
-		if err == nil && sameVersion(info, f.copy) && f.dir.Link(f.backup, f.name) == nil {
+		if f.backupIntact() && f.dir.Link(f.backup, f.name) == nil {
 			if err := f.cleanup(); err != nil {
 				return err.Error()
 			}
