@@ -9,6 +9,7 @@ import TagGroups from './TagGroups.vue'
 import TagEditor from './TagEditor.vue'
 import OrganizeManga from './OrganizeManga.vue'
 import PackButton from './PackButton.vue'
+import RemoveArchive from './RemoveArchive.vue'
 import FetchTagsButton from './FetchTagsButton.vue'
 import { states } from './status'
 
@@ -17,7 +18,7 @@ defineEmits<{ close: []; locate: []; searchTag: [tag: Tag] }>()
 const { writable, editor } = useLibraryViews()
 const session = editor(props.gid)
 const { item, form, load, error, editing, saving, canSave, save, discard, dirty, hasDraft, feedback, tagInputs } = session
-const { hasDraft: hasChapterDraft } = session.chapters
+const { hasDraft: hasChapterDraft, saving: savingChapter } = session.chapters
 const fields = {
   title: '原标题', title_japanese: '日文标题', final_title: '整理后标题',
   sub_title: '子标题', category: '分类', language: '语言',
@@ -152,6 +153,7 @@ onMounted(load)
         <dd class="select-text">
           <p v-if="item.packed_path && item.status !== 'packed'" class="text-amber-800">上次打包位置，待重打</p>
           {{ item.packed_path || '尚未入库' }}
+          <RemoveArchive v-if="writable && item.packed_path" :gid="gid" :saving="saving || savingChapter" />
           <template v-if="!item.packed_path && item.final_title">
             <p>按标题复制 · {{ item.final_title }}.cbz</p>
             <button class="link" title="仅复制标题加扩展名，实际打包按系列和章节命名" @click="copyName(item.final_title)">复制文件名</button>

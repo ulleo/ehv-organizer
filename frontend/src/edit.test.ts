@@ -9,6 +9,7 @@ vi.mock('./library', () => ({
   searchManga: vi.fn(), getDetail: vi.fn(), loadTree: vi.fn(),
   tagNamespaces: vi.fn(async () => []), searchTags: vi.fn(async () => []),
   saveManga: vi.fn(), setTagManual: vi.fn(), packManga: vi.fn(), visitGallery: vi.fn(),
+  prepareRemoval: vi.fn(), removeArchive: vi.fn(),
 }))
 vi.mock('./settings', () => ({ reveal: vi.fn(), revealPacked: vi.fn() }))
 vi.mock('@wailsio/runtime', () => ({ Clipboard: { SetText: vi.fn() } }))
@@ -662,4 +663,85 @@ test('从列表定位再返回同一本，刷新详情和切换作品仍保留�
   await click(view, '另一册')
   await click(view, '原题')
   expect(value(view, '备注').element.value).toBe('返回列表后编辑')
+})
+
+const removal = {
+  gid: book.gid, title: '已保存书名', root: '/书库', path: '/书库/旧目录/原题.cbz',
+  warning: '找不到原件', confirmation: '第一次', permanent: false, removed: false,
+}
+
+test('列表详情核对登记包和唯一存本，取消不移除，确认刷新状态和入口且保留编辑草稿', async () => {
+  HTMLDialogElement.prototype.showModal ??= function () { this.open = true }
+  const view = await openEditor()
+  await value(view, '备注').setValue('草稿')
+  vi.mocked(library.prepareRemoval).mockResolvedValue(removal)
+  await click(view, '移除当前 CBZ')
+  expect(library.prepareRemoval).toHaveBeenCalledWith(book.gid)
+  const dialog = view.get('dialog[open]')
+  for (const text of [removal.title, book.gid, removal.root, removal.path, '可能是唯一存本', '找不到原件', '备注、标签和系列关联', '释放路径']) {
+    expect(dialog.text()).toContain(text)
+  }
+  await click(view, '取消')
+  expect(library.removeArchive).not.toHaveBeenCalled()
+  expect(view.find('dialog[open]').exists()).toBe(false)
+  await click(view, '移除当前 CBZ')
+  vi.mocked(library.removeArchive).mockResolvedValue({ ...removal, removed: true })
+  vi.mocked(library.getDetail).mockResolvedValue({ ...book, packed_path: '', status: 'organized' })
+  await click(view, '确认移除')
+  expect(library.removeArchive).toHaveBeenCalledWith(book.gid, '第一次')
+  expect(library.searchManga).toHaveBeenCalled()
+  expect(view.get('[aria-label="打开目标目录"]').attributes('disabled')).toBeDefined()
+  expect(view.get('aside').text()).toContain('打包入库')
+  expect(view.get('aside').text()).not.toContain('移除当前 CBZ')
+  expect(value(view, '备注').element.value).toBe('草稿')
+  expect(value(view, '整理状态').element.value).toBe('organized')
+})
+
+test('从目录树移除待重打的旧包，仅在目标盘不支持回收时另行确认永久删除', async () => {
+  HTMLDialogElement.prototype.showModal ??= function () { this.open = true }
+  const view = await open(true, { ...book, status: 'organized' })
+  vi.mocked(library.loadTree).mockResolvedValue([{ name: '作者', status: 'organized', children: [
+    { gid: book.gid, name: book.title, status: 'organized' },
+  ] }])
+  await click(view, '在树中定位')
+  const permanent = { ...removal, permanent: true, confirmation: '第二次' }
+  vi.mocked(library.prepareRemoval).mockResolvedValue(removal)
+  vi.mocked(library.removeArchive).mockResolvedValue(permanent)
+  await click(view, '移除当前 CBZ')
+  await click(view, '确认移除')
+  const dialog = view.get('dialog[open]')
+  for (const text of [removal.path, '可能是唯一存本', '不支持回收', '永久删除', '无法撤销']) {
+    expect(dialog.text()).toContain(text)
+  }
+  await click(view, '取消')
+  expect(library.removeArchive).toHaveBeenCalledTimes(1)
+  await click(view, '移除当前 CBZ')
+  await click(view, '确认移除')
+  vi.mocked(library.getDetail).mockResolvedValue({ ...book, packed_path: '', status: 'organized' })
+  vi.mocked(library.removeArchive).mockResolvedValue({ ...permanent, removed: true })
+  await click(view, '永久删除')
+  expect(library.removeArchive).toHaveBeenLastCalledWith(book.gid, '第二次')
+  expect(view.get('aside').text()).toContain('已永久删除')
+  expect(library.loadTree).toHaveBeenCalledTimes(2)
+})
+
+test('只读、未打包和保存中不允许移除，回收失败提示文件去向和登记状态', async () => {
+  HTMLDialogElement.prototype.showModal ??= function () { this.open = true }
+  expect((await open(false)).text()).not.toContain('移除当前 CBZ')
+  expect((await open(true, { ...book, packed_path: '' })).text()).not.toContain('移除当前 CBZ')
+  const view = await openEditor()
+  const pending = deferred<library.Detail>()
+  vi.mocked(library.saveManga).mockReturnValueOnce(pending.promise)
+  await value(view, '备注').setValue('保存')
+  await click(view, '保存修改')
+  await click(view, '移除当前 CBZ')
+  expect(library.prepareRemoval).not.toHaveBeenCalled()
+  pending.resolve(book)
+  await flushPromises()
+  vi.mocked(library.prepareRemoval).mockResolvedValue(removal)
+  vi.mocked(library.removeArchive).mockRejectedValue(new Error('回收失败，原登记保留。请核对 /书库/旧包.cbz'))
+  await click(view, '移除当前 CBZ')
+  await click(view, '确认移除')
+  expect(view.get('[role=alert]').text()).toContain('原登记保留。请核对 /书库/旧包.cbz')
+  expect(view.text()).not.toContain('永久删除')
 })
