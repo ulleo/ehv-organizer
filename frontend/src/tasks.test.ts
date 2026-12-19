@@ -410,11 +410,11 @@ it('打包期间可浏览筛选目录、系列和成员，禁止新增系列、�
   }
   await click(app, '四季')
   expect(api.getSeries).toHaveBeenCalledWith(1)
-  for (const label of ['改名', '删除系列', '移出']) {
-    expect(button(app, label).element.matches(':disabled'), label).toBe(true)
-  }
+  expect(button(app, '管理系列').element.matches(':disabled')).toBe(true)
+  expect(app.get('[aria-label="系列详情"]').text()).not.toMatch(/改名|删除系列|移出/)
   expect(app.get('[data-gid]').attributes('draggable')).toBe('false')
-  await click(app, '查看')
+  await app.get('button[aria-label="查看 ' + manga.title + '"]').trigger('click')
+  await flushPromises()
   expect(app.get('aside h2').text()).toBe(manga.title)
   await expectEditPaused(app)
   push({ task_id: 'P', phase: 'packing', status: 'failed', message: '打包失败' })
