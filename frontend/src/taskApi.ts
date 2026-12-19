@@ -13,6 +13,10 @@ export interface TaskResult {
   stale_packed: number
   restored_packed: number
   verified?: number
+  moved?: number
+  missing?: number
+  unverified?: number
+  review?: number
   source_conflicts?: number
   errors: string[] | null
   warnings: string[] | null
@@ -50,6 +54,7 @@ export const startFetchTags = (gids: string[] | null): Promise<string> => Call.B
 export const startBatchPack = (gids: string[]): Promise<string> => Call.ByName(service + '.StartBatchPack', gids)
 export const startPackAll = (): Promise<string> => Call.ByName(service + '.StartPackAll')
 export const startScan = (): Promise<string> => Call.ByName(service + '.StartScan')
+export const startTargetScan = (): Promise<string> => Call.ByName(service + '.StartTargetScan')
 export const startDeepScan = (): Promise<string> => Call.ByName(service + '.StartDeepScan')
 export const taskProgress = (id: string): Promise<TaskProgress> => Call.ByName(service + '.TaskProgress', id)
 export const taskSeen = (id: string): Promise<boolean> => Call.ByName(service + '.TaskSeen', id)
