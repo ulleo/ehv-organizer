@@ -52,6 +52,7 @@ test('自动整理同步标题、详情和统计，未分组仍不能入库，�
     if (gid === item.gid) item = { ...item, final_title: '夏', target_folder: '_unknown', status: 'organized' }
   })
   await click(view, '夏')
+  await click(view, '编辑')
   await view.get('[aria-label="备注"]').setValue('编辑中')
   await click(view, '自动整理')
   expect(view.get('[aria-label="仪表盘"]').text()).toMatch(/已整理\s*1/)
@@ -175,6 +176,7 @@ test('筛选保留详情草稿，拖动临时显示目标目录，取消、外�
   await click(view, '目录树')
   await click(view, '甲')
   await click(view, '夏')
+  await click(view, '编辑')
   await view.get('[aria-label="备注"]').setValue('编辑中')
   const search = view.get('[aria-label="搜索目录树"]')
   await search.setValue('乙')

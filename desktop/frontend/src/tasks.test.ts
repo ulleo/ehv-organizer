@@ -108,6 +108,7 @@ it('扫描中可筛选、搜索并打开详情，禁止写入和切库，完成�
   const app = mount(App)
   await flushPromises()
   await click(app, manga.title)
+  await click(app, '编辑')
   await app.get('[aria-label="备注"]').setValue('保留草稿')
   await app.get('[aria-label="四季章节"]').setValue('2-3')
   await click(app, '离线扫描')
@@ -172,6 +173,7 @@ it('深度校验需单独确认，校验中可浏览，结果区分扫描和待�
   expect(bar.text()).toContain('1 / 3')
   await click(app, manga.title)
   expect(app.get('aside h2').text()).toBe(manga.title)
+  await click(app, '编辑')
   for (const label of ['离线扫描', '深度校验', '保存修改', '只读打开']) {
     expect(button(app, label).element.matches(':disabled'), label).toBe(true)
   }
@@ -344,6 +346,7 @@ it.each([true, false])('单本打包中搜索并查看另一本，保持禁写�
   await app.get('form[role=search]').trigger('submit')
   await flushPromises()
   await click(app, second.title)
+  await click(app, '编辑')
   await app.get('[aria-label="备注"]').setValue('第二本草稿')
   for (const label of ['打包入库', '保存修改', '离线扫描', '深度校验', '全库打包', '设置', '只读打开']) {
     expect(button(app, label).element.matches(':disabled'), label).toBe(true)
@@ -414,6 +417,7 @@ it('首条进度即完成时只提示一次，刷新名单与打开的详情并�
   const app = mount(App)
   await flushPromises()
   await click(app, '按目录建档')
+  await click(app, '编辑')
   await app.get('textarea[aria-label="备注"]').setValue('编辑中')
   await click(app, '离线扫描')
   expect(app.text()).toContain('一条扫描提示')
@@ -524,6 +528,7 @@ it('全库打包先确认，完成后分开报告失败和警告，保留未保�
   const app = mount(App)
   await flushPromises()
   await click(app, '按目录建档')
+  await click(app, '编辑')
   await app.get('textarea[aria-label="备注"]').setValue('未提交')
   await click(app, '全库打包')
   expect(app.get('[role=dialog]').text()).toContain('全部已分组')
@@ -632,6 +637,7 @@ it('保存当前工作库设置后保留未提交的备注和正在查看的详�
   const app = mount(App)
   await flushPromises()
   await click(app, '按目录建档')
+  await click(app, '编辑')
   await app.get('textarea[aria-label="备注"]').setValue('未保存的草稿')
   await click(app, '设置')
   await app.get('input[aria-label="导出库"]').setValue('/sample/export.db')

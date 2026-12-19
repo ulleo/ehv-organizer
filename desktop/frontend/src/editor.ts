@@ -65,6 +65,7 @@ function applyTags(original: Tag[], edits: TagChanges) {
 function createEditor(gid: string, canWrite: ComputedRef<boolean>, changed: () => void) {
   const item = ref<Detail>()
   const form = ref<Editable>()
+  const editing = ref(false)
   const error = ref('')
   const saving = ref(false)
   const canSave = computed(() => canWrite.value && !saving.value)
@@ -143,6 +144,18 @@ function createEditor(gid: string, canWrite: ComputedRef<boolean>, changed: () =
     keys.filter(k => item.value?.[k] !== form.value?.[k]).map(k => [k, form.value![k]]),
   ))
   const dirty = computed(() => edits.value.size > 0 || Object.keys(changes.value).length > 0)
+  // The tag input and chapter numbers are drafts too, but are not part of saveManga.
+  const hasDraft = computed(() => dirty.value || !!name.value || chapterDrafts.size > 0)
+
+  function discard() {
+    if (saving.value || !item.value) return
+    // Start from the latest confirmed state, including background and separate updates.
+    form.value = { ...item.value }
+    edits.value.clear()
+    chapterDrafts.clear()
+    name.value = namespace.value = feedback.value = ''
+    editing.value = false
+  }
 
   async function save(toggle?: Tag) {
     if (!canSave.value || !item.value) return
@@ -166,6 +179,7 @@ function createEditor(gid: string, canWrite: ComputedRef<boolean>, changed: () =
       pending = undefined
       receive(reconcile(submission.original, submission.saved, item.value), submission)
       feedback.value = toggle ? '已更新标签来源' : '已保存'
+      if (!toggle && !hasDraft.value) editing.value = false
       changed()
     } catch (cause) {
       edits.value = new Map([...submitting.value, ...edits.value])
@@ -177,7 +191,7 @@ function createEditor(gid: string, canWrite: ComputedRef<boolean>, changed: () =
     }
   }
 
-  return { item, form, load, error, saving, canSave, save, dirty, feedback, tags, editTag, addTag, namespace, name, chapterDrafts }
+  return { item, form, load, error, editing, saving, canSave, save, discard, dirty, hasDraft, feedback, tags, editTag, addTag, namespace, name, chapterDrafts }
 }
 
 export type Editor = ReturnType<typeof createEditor>
@@ -211,8 +225,8 @@ export function provideLibraryViews(writable: boolean, reloadPage: () => Promise
   }
 
   function releaseIfClean(gid: string, session: Editor) {
-    if (session === active?.session || session.saving.value || session.dirty.value) return
-    if (!session.name.value && !session.chapterDrafts.size) drafts.delete(gid)
+    if (session === active?.session || session.saving.value || session.hasDraft.value) return
+    drafts.delete(gid)
   }
 
   function discardChapterDrafts(seriesId: number, gid?: string) {
@@ -225,6 +239,8 @@ export function provideLibraryViews(writable: boolean, reloadPage: () => Promise
   function editor(gid: string) {
     // A save already returns the confirmed detail inside its transaction.
     const session = drafts.get(gid) ?? createEditor(gid, canWrite, () => refresh(false))
+    // A background save can finish after the old detail has been closed.
+    session.editing.value = writable && (session.hasDraft.value || session.saving.value)
     drafts.set(gid, session)
     // The tree and list can mount the same editor before the old view unmounts.
     const view = { session }

@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { tagLabel, useLibraryViews, type Editor } from './editor'
+import { tagLabel, type Editor } from './editor'
 
 const props = defineProps<{ session: Editor; primary?: boolean }>()
-const { writable } = useLibraryViews()
-const { tags, canSave, save, editTag } = props.session
+const { editing, tags, canSave, save, editTag } = props.session
 const headings = { artist: '作者', group: '社团', cosplayer: 'Cosplayer', language: '语言标签' }
 const groups = computed(() => props.primary
   ? Object.entries(headings).map(([ns, label]) => ({ label, items: tags.value.filter(t => t.namespace === ns) }))
@@ -21,10 +20,10 @@ const groups = computed(() => props.primary
           <span class="min-w-0 wrap-anywhere" :title="tag.namespace + ':' + tag.name">
             <span v-if="!primary" class="text-slate-500">{{ tag.namespace }}:</span>{{ tagLabel(tag) }}
           </span>
-          <template v-if="writable">
+          <template v-if="editing">
             <button :disabled="!canSave || !tag.id" :class="tag.origin === 'manual' ? 'text-amber-800' : 'text-slate-500'"
                     :aria-label="(tag.origin === 'manual' ? '取消手动 ' : '标为手动 ') + tag.namespace + ':' + tag.name"
-                    title="点击切换标签来源，手动标签在拉取时保留" @click="save(tag)">
+                    title="切换来源立即生效，手动标签在拉取时保留" @click="save(tag)">
               {{ tag.origin === 'manual' ? '手动' : '自动' }}
             </button>
             <button class="text-slate-600 hover:text-rose-700" :aria-label="'移除 ' + tag.namespace + ':' + tag.name"
