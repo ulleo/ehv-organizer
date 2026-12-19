@@ -233,3 +233,48 @@ BEGIN INSERT INTO fault VALUES('missing'); END;`)
 		})
 	}
 }
+
+func TestRemovalRejectsUncertainOwnership(t *testing.T) {
+	for _, mode := range []string{"重复候选", "描述重复", "编号矛盾", "归属缺失", "链接指向下载源", "硬链接", "缺包"} {
+		t.Run(mode, func(t *testing.T) {
+			s, p, path, bin := packedRemoval(t)
+			switch mode {
+			case "重复候选":
+				if err := os.WriteFile(filepath.Join(p.Kavita, "copy.cbz"), readBytes(t, path), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if report := targetScan(t, s); report.Review != 2 {
+					t.Fatal(report)
+				}
+			case "描述重复":
+				priorCBZ(t, p.Kavita, ordinary, "ehv:42", "ehv:42")
+			case "编号矛盾":
+				priorCBZ(t, p.Kavita, ordinary, "ehv:45")
+			case "归属缺失":
+				priorCBZ(t, p.Kavita, ordinary)
+			case "链接指向下载源", "缺包":
+				if err := os.Rename(path, path+".moved"); err != nil {
+					t.Fatal(err)
+				}
+				if mode == "链接指向下载源" {
+					if err := os.Symlink(filepath.Join(p.Download, "42-Book", "2.jpg"), path); err != nil {
+						t.Skip(err)
+					}
+				}
+			case "硬链接":
+				if err := os.Link(path, path+".link"); err != nil {
+					t.Skip(err)
+				}
+			}
+			if r, err := s.PrepareRemoval("ehv:42"); err == nil || r.Confirmation != "" {
+				t.Fatal("对不明目标给出了确认", r, err)
+			}
+			if _, err := os.Stat(bin); !os.IsNotExist(err) {
+				t.Fatal("意外回收", err)
+			}
+			if d, err := s.Detail("ehv:42"); err != nil || d.PackedPath != ordinary {
+				t.Fatal(d, err)
+			}
+		})
+	}
+}
