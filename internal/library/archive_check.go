@@ -82,6 +82,9 @@ func (r *archiveReview) apply(tx *sql.Tx, gid string) error {
 		}
 		r.problem = checkReview(tx, r.destination)
 		if previous != "" && previous != r.payload {
+			if err := protectCandidate(tx, r.destination); err != nil {
+				return err
+			}
 			r.problem = errPayloadChanged
 		}
 		if r.problem != nil {
