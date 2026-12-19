@@ -3,9 +3,11 @@ package library
 import (
 	"errors"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/ulleo/ehv-organizer/desktop/internal/safepath"
@@ -246,14 +248,25 @@ func (s *Service) Preview(config string) (Setup, error) {
 			Paths       `yaml:",inline"`
 			NewDownload string `yaml:"new_download"`
 		} `yaml:"paths"`
-		Network Network `yaml:"exhentai"`
+		Network struct {
+			Cookie string `yaml:"cookie"`
+			Proxy  string `yaml:"proxy"`
+			Delay  string `yaml:"delay"`
+		} `yaml:"exhentai"`
 	}
-	old.Network.Delay = 1.5
 	if yaml.Unmarshal(data, &old) != nil {
 		return Setup{}, errors.New("旧版 YAML 格式不正确，请检查路径和网络配置。")
 	}
 	p := old.Paths.Paths
-	p.Network = old.Network
+	p.Network = Network{Cookie: old.Network.Cookie, Proxy: old.Network.Proxy, Delay: 1.5}
+	// The old settings form saved edited numbers as strings.
+	if raw := strings.TrimSpace(old.Network.Delay); raw != "" {
+		delay, err := strconv.ParseFloat(raw, 64)
+		if err != nil || delay < 0 || math.IsNaN(delay) || math.IsInf(delay, 0) {
+			return Setup{}, errors.New("旧版 YAML 中的请求延迟应为非负数。")
+		}
+		p.Network.Delay = delay
+	}
 	if p.Download == "" {
 		p.Download = old.Paths.NewDownload
 	}

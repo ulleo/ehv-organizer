@@ -85,7 +85,18 @@ func TestLoadSeries(t *testing.T) {
   <Series>四季</Series>
   <Format>Special</Format>
   <Number>SP04</Number>`},
+		{true, "０４", "SP04 插曲104", `  <Title>四季 SP04 插曲104</Title>
+  <Series>四季</Series>
+  <Format>Special</Format>
+  <Number>SP04</Number>`},
+		{true, "١２.０", "SP12 插曲104", `  <Title>四季 SP12 插曲104</Title>
+  <Series>四季</Series>
+  <Format>Special</Format>
+  <Number>SP12</Number>`},
 		{true, "4.5", "插曲104", `  <Title>四季 插曲104</Title>
+  <Series>四季</Series>
+  <Format>Special</Format>`},
+		{true, "４.５", "插曲104", `  <Title>四季 插曲104</Title>
   <Series>四季</Series>
   <Format>Special</Format>`},
 		{false, "1.0", "1", `  <Title>四季 1 插曲104</Title>
@@ -94,6 +105,9 @@ func TestLoadSeries(t *testing.T) {
 		{false, "2.0-3.00", "2-3", `  <Title>四季 2-3 插曲104</Title>
   <Series>四季</Series>
   <Number>2-3</Number>`},
+		{false, "２-３", "２-３", `  <Title>四季 ２-３ 插曲104</Title>
+  <Series>四季</Series>
+  <Number>２-３</Number>`},
 		{false, "", "整理104", `  <Title>四季 插曲104</Title>
   <Series>四季</Series>
   <Volume>1</Volume>`},

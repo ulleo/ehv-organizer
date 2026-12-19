@@ -16,7 +16,7 @@ type seriesEntry struct {
 }
 
 // Group by member so that historical series spanning folders appear once per actual folder.
-func readTreeSeries(db sqliteReader) (map[string][]seriesEntry, []seriesEntry, error) {
+func readTreeSeries(db sqliteReader) (map[string][]seriesEntry, map[int]seriesEntry, error) {
 	rows, err := db.Query(`SELECT s.id,s.name,coalesce(s.target_folder,''),ms.manga_gid,ms.chapter
         FROM series s LEFT JOIN manga_series ms ON s.id=ms.series_id ORDER BY s.id,ms.rowid`)
 	if err != nil {
@@ -24,7 +24,7 @@ func readTreeSeries(db sqliteReader) (map[string][]seriesEntry, []seriesEntry, e
 	}
 	defer rows.Close()
 	members := make(map[string][]seriesEntry)
-	var empty []seriesEntry
+	fallback := make(map[int]seriesEntry)
 	for rows.Next() {
 		var gid *string
 		var entry seriesEntry
@@ -33,14 +33,15 @@ func readTreeSeries(db sqliteReader) (map[string][]seriesEntry, []seriesEntry, e
 		}
 		if gid != nil {
 			members[*gid] = append(members[*gid], entry)
-		} else if entry.folder != "" {
-			empty = append(empty, entry)
+		}
+		if entry.folder != "" {
+			fallback[entry.id] = entry
 		}
 	}
 	if rows.Err() != nil {
 		return nil, nil, unreadable
 	}
-	return members, empty, nil
+	return members, fallback, nil
 }
 
 func (e seriesEntry) leaf(node TreeNode, subtitle string, special bool) *TreeNode {

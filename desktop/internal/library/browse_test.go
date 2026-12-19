@@ -428,6 +428,47 @@ func TestTreeOrdersChaptersAndSpecialsWithinEachFolder(t *testing.T) {
 	}
 }
 
+func TestTreeKeepsSeriesAccessibleWhenAllMembersArePendingOrUngrouped(t *testing.T) {
+	books, _ := editSample(t, moreMembers+"INSERT INTO manga_series VALUES('ehv:2',42,'4',8);")
+	if _, err := books.SaveManga("ehv:1", library.MangaEdit{Status: new("pending")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := books.MoveManga("ehv:2", library.MangaMove{TargetFolder: new("_unknown")}); err != nil {
+		t.Fatal(err)
+	}
+	tree, err := books.Tree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tree) != 3 || len(tree[0].Children) != 1 || tree[0].Children[0].GID != "ehv:1" ||
+		tree[1].Name != "_unknown" || len(tree[1].Children) != 1 || tree[1].Children[0].GID != "ehv:2" {
+		t.Fatalf("待整理和未分组作品应各自保留在原目录中: %+v", tree)
+	}
+	author := tree[2]
+	if author.Name != "作者" || len(author.Children) != 2 || author.Children[1].GID != "ehv:3" {
+		t.Fatalf("作者目录应保留一个系列入口和一本独立作品: %+v", author)
+	}
+	entry := author.Children[0]
+	if entry.SeriesID != 42 || entry.Name != "四季" || entry.GID != "" || entry.Status != "" || len(entry.Children) != 0 {
+		t.Fatalf("系列入口不应把其他目录的作品计入批量操作: %+v", entry)
+	}
+	if series, err := books.Series(entry.SeriesID); err != nil || len(series.Members) != 2 {
+		t.Fatalf("系列详情应保留全部成员: %+v %v", series, err)
+	}
+
+	if err := books.MoveManga("ehv:2", library.MangaMove{TargetFolder: new("社团")}); err != nil {
+		t.Fatal(err)
+	}
+	tree, err = books.Tree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tree) != 3 || len(tree[1].Children) != 1 || tree[1].Children[0].GID != "ehv:3" ||
+		tree[2].Name != "社团" || len(tree[2].Children) != 1 || tree[2].Children[0].SeriesID != 42 {
+		t.Fatalf("有成员恢复分组后，系列仅应出现在成员的实际目录: %+v", tree)
+	}
+}
+
 func TestReadLibraryBeforeSpecialsWithoutUpgrading(t *testing.T) {
 	books := openBrowsingSample(t, `
       ALTER TABLE manga DROP COLUMN is_special;

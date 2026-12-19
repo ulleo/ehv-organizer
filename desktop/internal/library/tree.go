@@ -122,7 +122,7 @@ func (s *Service) Tree() ([]*TreeNode, error) {
 	if err != nil {
 		return nil, err
 	}
-	memberships, empty, err := readTreeSeries(db)
+	memberships, fallback, err := readTreeSeries(db)
 	if err != nil {
 		return nil, err
 	}
@@ -190,11 +190,13 @@ func (s *Service) Tree() ([]*TreeNode, error) {
 		return nil, unreadable
 	}
 	for key, dir := range series {
+		delete(fallback, key.id)
 		slices.SortStableFunc(dir.Children, compareChapter)
 		folders[key.folder].add(dir)
 	}
-	// Empty series still know their folder, even without a standalone manga there.
-	for _, saved := range empty {
+	// Keep an entry for empty series and those with only pending or ungrouped members.
+	// Leave the books in their own folders so directory actions never include them here.
+	for _, saved := range fallback {
 		folderFor(saved.folder).add(&TreeNode{SeriesID: saved.id, Name: saved.name})
 	}
 

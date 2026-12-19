@@ -239,6 +239,21 @@ func (m *metadata) readSeries(db Reader, b *Book) error {
 var numbers = regexp.MustCompile(`^\p{Nd}+(\.\p{Nd}+)?(-\p{Nd}+(\.\p{Nd}+)?)?$`)
 var zeroFraction = regexp.MustCompile(`\.0+(-|$)`)
 
+// ASCIIDigits maps Unicode decimal digits to ASCII, preserving all other text.
+func ASCIIDigits(text string) string {
+	return strings.Map(func(r rune) rune {
+		if r <= '9' || !unicode.IsDigit(r) {
+			return r
+		}
+		// Unicode Nd runs are one or more contiguous sets of ten digits.
+		start := r
+		for unicode.IsDigit(start - 1) {
+			start--
+		}
+		return '0' + (r-start)%10
+	}, text)
+}
+
 // ChapterLabel formats chapter ranges and numbered specials for display and packing.
 func ChapterLabel(chapter string, special bool) string {
 	chapter = strings.TrimSpace(chapter)
@@ -248,7 +263,7 @@ func ChapterLabel(chapter string, special bool) string {
 	if !special {
 		return chapter
 	}
-	n, err := strconv.ParseFloat(chapter, 64)
+	n, err := strconv.ParseFloat(ASCIIDigits(chapter), 64)
 	if err != nil || n < 0 || math.IsInf(n, 0) || n != math.Trunc(n) {
 		return ""
 	}
