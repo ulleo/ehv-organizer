@@ -158,8 +158,9 @@ test.each([false, true])('筛选不缩小目录整理范围，完成后刷新目
   const result = view.get('[aria-label="后台任务"]').text()
   expect(result).toContain(selected ? '整理 1 本 · 成功 1 · 失败 0' : '整理 2 本 · 成功 1 · 失败 1')
   expect(result.includes('ehv:2 整理失败')).toBe(!selected)
-  expect(view.get('[aria-label="仪表盘"]').text()).toMatch(/已整理\s*1/)
   expect(tree.get('button[title="作者"]').isVisible()).toBe(true)
+  await click(view, '漫画列表')
+  expect(view.get('[aria-label="仪表盘"]').text()).toMatch(/已整理\s*1/)
   view.unmount()
 })
 
