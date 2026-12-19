@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ulleo/ehv-organizer/internal/cbz"
 	"github.com/ulleo/ehv-organizer/internal/safepath"
 	"github.com/ulleo/ehv-organizer/internal/tasks"
 )
@@ -106,17 +105,10 @@ func (disk packStorage) runBatch(pool *sql.DB, p Paths, report tasks.Report, gid
 			}
 			job = nil
 		}
-		var book cbz.Book
-		var err error
-		if job != nil {
-			book = job.book
-		} else {
-			var skip bool
-			book, skip, err = db.batchBook(p, gid)
-			if skip {
-				r.Skipped++
-				continue
-			}
+		book, skip, err := db.batchBook(p, gid, job)
+		if skip {
+			r.Skipped++
+			continue
 		}
 		if book.SeriesCount > 1 {
 			r.Warnings = append(r.Warnings, fmt.Sprintf("%s：属于 %d 个系列，打包仅采用第一个", gid, book.SeriesCount))

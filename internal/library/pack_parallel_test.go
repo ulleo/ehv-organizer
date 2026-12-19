@@ -156,3 +156,55 @@ func TestBatchKeepsRestoredArchiveWhileNextIsStaged(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBatchRechecksLibraryAfterStagedWrite(t *testing.T) {
+	s := benchmarkLibrary(t, sampleBooks(t, 4), 4)
+	second, err := s.Pack("ehv:2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fourth, err := s.Pack("ehv:4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = WithWritable(s, func(pool *sql.DB, p Paths) error {
+		path := filepath.Join(p.Kavita, second.Path)
+		if err := os.Rename(path, path+".away"); err != nil {
+			return err
+		}
+		alias := filepath.Join(t.TempDir(), "library")
+		if err := os.Symlink(p.Kavita, alias); err != nil {
+			t.Skip(err)
+		}
+		p.Kavita = alias
+		next := t.TempDir()
+		report := func(i, _ int, _ string) {
+			switch i {
+			case 2: // Skip the restored second book, then publish the staged third.
+				if err := os.Rename(path+".away", path); err != nil {
+					t.Fatal(err)
+				}
+			case 4: // Only the old library has a copy of the fourth book.
+				if err := os.Remove(alias); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(next, alias); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		var metrics packMetrics
+		gids := []string{"ehv:1", "ehv:2", "ehv:3", "ehv:4"}
+		r, err := (packStorage{}).runBatch(pool, p, report, gids, false, func(m packMetrics) { metrics = m })
+		if err != nil || metrics.Prefetched != 2 || metrics.Replanned != 1 {
+			return fmt.Errorf("应只重新检查已恢复的第二本 %+v %v", metrics, err)
+		}
+		if _, err := os.Stat(filepath.Join(next, fourth.Path)); err != nil || r.Success != 3 || r.Skipped != 1 {
+			return fmt.Errorf("切换书库后未重打第四本 %+v %v", r, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
