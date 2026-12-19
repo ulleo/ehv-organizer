@@ -166,7 +166,9 @@ onMounted(load)
       </span>
       <FetchTagsButton :gids="[gid]" :disabled="saving" />
       <PackButton :item="item" :saving="saving" />
-      <button v-if="!editing" class="primary shrink-0" @click="feedback = ''; editing = true">
+      <button v-if="!editing" class="primary shrink-0" :disabled="!canSave"
+              :title="!canSave ? '写入已暂停，任务结束后可编辑' : undefined"
+              @click="feedback = ''; editing = true">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
           <path d="M15 5l4 4M4 20l4.5-1L21 6.5a2.83 2.83 0 0 0-4-4L5 15z"/>
         </svg>
