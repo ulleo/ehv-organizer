@@ -39,6 +39,10 @@ func Load(db Reader, gid string) (Book, error) {
 	return TagIndex(nil).Load(db, gid)
 }
 
+// RecoveredSubtitleKey identifies the subtitle that was used to compose a
+// recovered special's Title. A literal title in a legacy library has no key.
+func RecoveredSubtitleKey(gid string) string { return "desktop.recovered_subtitle:" + gid }
+
 // A batch can read the unindexed legacy tags table in insertion order once.
 // Callers must discard the index if the database changes outside the packer.
 type TagIndex map[string][]tag
@@ -57,6 +61,16 @@ func (tags TagIndex) Load(db Reader, gid string) (Book, error) {
 	}
 	if err := m.readSeries(db, &book); err != nil {
 		return Book{}, err
+	}
+	if m.special && m.subtitle == "" && strings.HasPrefix(m.title, join(m.series, m.number)+" ") {
+		var recovered string
+		err := db.QueryRow("SELECT value FROM config WHERE key=?", RecoveredSubtitleKey(gid)).Scan(&recovered)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return Book{}, err
+		}
+		if recovered != "" && m.title == join(m.series, m.number, recovered) {
+			m.title = recovered
+		}
 	}
 	m.language = languageCode(m.language)
 	if tags == nil {

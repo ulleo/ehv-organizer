@@ -92,6 +92,9 @@ func reconcile(tx *sql.Tx, p Paths, available bool, conflicts map[string]bool, m
 			if err := registerArchive(tx, r.gid, ""); err != nil {
 				return err
 			}
+			if _, err := tx.Exec("DELETE FROM config WHERE key=?", cbz.RecoveredSubtitleKey(r.gid)); err != nil {
+				return err
+			}
 			for _, statement := range []string{"DELETE FROM tags WHERE manga_gid=?", "DELETE FROM manga_series WHERE manga_gid=?", "DELETE FROM manga WHERE gid=?"} {
 				if _, err := tx.Exec(statement, r.gid); err != nil {
 					return err

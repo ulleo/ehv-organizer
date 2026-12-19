@@ -556,3 +556,15 @@ func TestTargetScanReportsIncompleteTranslatedTag(t *testing.T) {
 		t.Fatal("标签不完整时不应猜测类别", got)
 	}
 }
+
+func TestSpecialLiteralTitleOfLegacyWorkStaysIntact(t *testing.T) {
+	s, p := packSetup(t)
+	const original = "Artist/四季/SP04 四季 SP04 插曲104.cbz"
+	writeLegacy(t, filepath.Join(p.Kavita, original), oldEntry{"ComicInfo.xml", priorXML, zip.Store}, oldEntry{"1.jpg", "page", zip.Store})
+	editPack(t, s, `INSERT INTO series(id,name,target_folder,created_at) VALUES(1,'四季','Artist',CURRENT_TIMESTAMP);
+ INSERT INTO manga_series(manga_gid,series_id,chapter) VALUES('ehv:42',1,'4');
+ UPDATE manga SET title='',final_title='四季 SP04 插曲104',is_special=1,packed_path=?`, original)
+	if got, err := s.Pack("ehv:42"); err != nil || got.Path != original {
+		t.Fatal("旧记录的手工标题被误认为自动拼接的标题", got, err)
+	}
+}
