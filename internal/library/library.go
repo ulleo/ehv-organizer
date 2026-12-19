@@ -36,13 +36,11 @@ type Manga struct {
 }
 
 type Service struct {
+	sourceHistory
 	activity     *activityLog
-	savedSources int
 	restoredTask string
-	downloads    []string
 	tasks        tasks.Manager
 	stopping     bool
-	sources      map[string]struct{}
 	identity     os.FileInfo
 	settingsFile string
 	current      Paths

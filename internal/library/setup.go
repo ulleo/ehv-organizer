@@ -8,6 +8,8 @@ import (
 )
 
 type Paths struct {
+	// Set only on the writer's copy. Profiles and Settings expose the selected paths.
+	protected    *sourceSnapshot
 	Translations string  `json:"translations" yaml:"translations"`
 	CookieFile   string  `json:"-" yaml:"cookie"`
 	Network      Network `json:"-" yaml:"exhentai"`
@@ -149,8 +151,7 @@ func (s *Service) activate(p Paths, previous *Paths, expected os.FileInfo) (*Pag
 			return nil, err
 		}
 	}
-	s.rememberDownloads(p.Download)
-	s.remember(p.Download, p.Export)
+	s.rememberConfig(p)
 	if previous != nil {
 		if err := s.saveProfile(s.settingsFile, p); err != nil {
 			return nil, err

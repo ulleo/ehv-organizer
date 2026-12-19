@@ -85,7 +85,7 @@ func (disk packStorage) runBatch(pool *sql.DB, p Paths, report tasks.Report, gid
 	defer conn.Close()
 	db := &packSession{Conn: conn}
 	if len(gids) >= preloadTagsAt {
-		db.preloadTags(p.Download)
+		db.preloadTags(p)
 	}
 	var writers packWriters
 	var ahead []*packJob
@@ -107,7 +107,7 @@ func (disk packStorage) runBatch(pool *sql.DB, p Paths, report tasks.Report, gid
 		// even if this title and its metadata are unchanged.
 		if job != nil && !job.reusable(db, p, plannedWith) {
 			stats.addWork(i+1, job)
-			if issue := errors.Join(job.tempErr, job.close()); issue != nil {
+			if issue := errors.Join(job.tempErr, job.close(p)); issue != nil {
 				r.Warnings = append(r.Warnings, gid+"："+issue.Error())
 			}
 			job = nil
@@ -196,7 +196,7 @@ func (j *packJob) reusable(db *packSession, p Paths, plannedWith *cbz.Catalog) b
 	if !os.IsNotExist(err) {
 		return false
 	}
-	if db.refresh(db, p.Download) != nil {
+	if db.refresh(db, p) != nil {
 		return false
 	}
 	if db.catalog == plannedWith {

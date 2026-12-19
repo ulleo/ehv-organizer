@@ -12,12 +12,19 @@ import (
 
 type publication struct {
 	packStorage
-	originalRoot        string
-	dir                 *os.Root
-	old, target         archivePath
-	tmp, backup         string
-	prepared, displaced os.FileInfo
-	published           bool
+	originalRoot, targetRoot string
+	dir                      *os.Root
+	old, target              archivePath
+	tmp, backup              string
+	prepared, displaced      os.FileInfo
+	published                bool
+}
+
+// A failed publication may leave us holding a directory that has since
+// become a source. File identity alone no longer permits unlink or restore.
+func (pub *publication) checkCleanup(p Paths) error {
+	_, err := p.protectedSources().check(pub.targetRoot)
+	return err
 }
 
 func (pub *publication) matches(name string, expected os.FileInfo) bool {
@@ -75,8 +82,13 @@ func (pub *publication) recover(db *packSession, p Paths, book cbz.Book, cause e
 		expected = pub.target.rel
 	}
 	name := filepath.Base(pub.target.dest)
+	cleanupErr := pub.checkCleanup(p)
 	if pub.published && !committed {
-		if err := removeVerified(pub.dir, name, pub.prepared); err != nil {
+		err := cleanupErr
+		if err == nil {
+			err = removeVerified(pub.dir, name, pub.prepared)
+		}
+		if err != nil {
 			cause = fmt.Errorf("%w；未撤回 %s：%v", cause, pub.target.rel, err)
 		}
 	}
@@ -89,7 +101,10 @@ func (pub *publication) recover(db *packSession, p Paths, book cbz.Book, cause e
 		if !pub.matches(pub.backup, backup.info) {
 			return fmt.Errorf("%w；备份已变化，请核对 %s", cause, backup.rel)
 		}
-		err := pub.Link(pub.dir, pub.backup, name)
+		err := cleanupErr
+		if err == nil {
+			err = pub.Link(pub.dir, pub.backup, name)
+		}
 		if err == nil && pub.matches(name, backup.info) {
 			if err := removeVerified(pub.dir, pub.backup, backup.info); err != nil {
 				cause = fmt.Errorf("%w；请核对备份 %s：%v", cause, backup.rel, err)

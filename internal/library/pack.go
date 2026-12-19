@@ -174,7 +174,7 @@ func (disk packStorage) plan(db *packSession, p Paths, book cbz.Book) (*packJob,
 		return nil, fmt.Errorf("同一作品存在两份 CBZ，保留两份文件，请核对路径冲突：%s、%s", old.rel, target.rel)
 	}
 	return &packJob{
-		publication:  publication{packStorage: disk.defaults(), old: old, target: target, originalRoot: root},
+		publication:  publication{packStorage: disk.defaults(), old: old, target: target, originalRoot: root, targetRoot: lib.Root()},
 		book:         book,
 		requirePages: book.PackedPath != "" && root != lib.Root() && old.info == nil && target.info == nil,
 		result:       PackResult{Path: target.rel, Skipped: []string{}},
@@ -262,9 +262,12 @@ func (j *packJob) syncTemp() {
 	j.prepared = prepared
 }
 
-func (j *packJob) close() error {
+func (j *packJob) close(p Paths) error {
 	defer j.dir.Close()
 	if j.prepared != nil {
+		if err := j.checkCleanup(p); err != nil {
+			return fmt.Errorf("保留临时文件 %s：%w", j.tmp, err)
+		}
 		if err := removeVerified(j.dir, j.tmp, j.prepared); err != nil {
 			return fmt.Errorf("临时文件清理失败：%s（%v）", j.tmp, err)
 		}
@@ -280,7 +283,7 @@ func (j *packJob) finish(db *packSession, p Paths) (result *PackResult, err erro
 		defer func() { j.publishTime = time.Since(started) }()
 	}
 	defer func() {
-		if issue := j.close(); issue != nil {
+		if issue := j.close(p); issue != nil {
 			if err != nil {
 				err = fmt.Errorf("%w；%s", err, issue)
 			} else {

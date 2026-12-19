@@ -251,7 +251,7 @@ func TestBatchTagChangesInvalidatePrefetch(t *testing.T) {
 				}
 				defer conn.Close()
 				db := &packSession{Conn: conn}
-				db.preloadTags(p.Download)
+				db.preloadTags(p)
 				if len(db.tags) != 2 {
 					return fmt.Errorf("未预读两本漫画的标签")
 				}

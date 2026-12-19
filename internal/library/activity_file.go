@@ -4,10 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
 	"time"
 
@@ -22,11 +20,11 @@ const (
 var errUnsafeLog = errors.New("日志位置无法安全写入")
 
 type activityLog struct {
-	mu                   sync.Mutex
-	path, session        string
-	dir                  *os.Root
-	limit                int64
-	downloads, protected []string
+	mu            sync.Mutex
+	path, session string
+	dir           *os.Root
+	limit         int64
+	protected     sourceSnapshot
 }
 
 // Only the writer accesses the service's protected paths. Give the logger a
@@ -37,34 +35,16 @@ func (s *Service) prepareLog(p Paths) {
 		return
 	}
 	path := filepath.Join(filepath.Dir(s.settingsFile), "logs")
-	protected := []string{p.Database, p.Kavita, p.Export, p.CookieFile, p.Translations, s.path}
-	roots := make(map[string]bool)
-	for _, root := range append(slices.Clone(s.downloads), p.Download) {
-		if root != "" {
-			roots[root] = true
-		}
-	}
-	for source := range s.sources {
-		if !roots[safepath.GalleryParent(source)] && !roots[source] {
-			protected = append(protected, source)
-		}
-	}
-	l.enable(path, slices.Collect(maps.Keys(roots)), protected)
+	protected := s.snapshot(p)
+	protected.other = append(protected.other, p.Database, p.Kavita, p.CookieFile, p.Translations, s.path)
+	l.enable(path, protected)
 }
 
 // Like archive writes, each append must account for download links that
 // appeared after startup. No gallery contents are opened.
 func (l *activityLog) safe(path string) bool {
-	if isolate([]string{path}, l.protected...) != nil {
-		return false
-	}
-	for _, root := range l.downloads {
-		aliases, err := safepath.GalleryLinks(root)
-		if err != nil || isolate([]string{path}, append(aliases, root)...) != nil {
-			return false
-		}
-	}
-	return true
+	_, err := l.protected.check(path)
+	return err == nil
 }
 
 func (l *activityLog) protect(paths ...string) {
@@ -78,10 +58,10 @@ func (l *activityLog) protect(paths ...string) {
 	}
 }
 
-func (l *activityLog) enable(path string, downloads, protected []string) {
+func (l *activityLog) enable(path string, protected sourceSnapshot) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.downloads, l.protected = downloads, protected
+	l.protected = protected
 	// Refuse redirects of either app-owned directory. System aliases such as
 	// /var -> /private/var above them are resolved to their physical location.
 	for _, name := range []string{filepath.Dir(path), path} {

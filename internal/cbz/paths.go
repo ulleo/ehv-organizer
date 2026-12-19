@@ -32,16 +32,20 @@ func NewLibrary(db Reader, root string, sources ...string) (*Library, error) {
 	return c.Check(root, sources...)
 }
 
-// Catalog holds database values only. A batch can reuse these while the
-// database version is unchanged, but has to resolve links at every boundary.
+// A batch can reuse database values and download names while the database
+// version is unchanged. Check still resolves links at every boundary.
 type Catalog struct {
-	download string
-	sources  []string
-	folders  map[string]claims
+	downloads safepath.Downloads
+	sources   []string
+	folders   map[string]claims
 }
 
 func ReadCatalog(db Reader, download string) (*Catalog, error) {
-	c := &Catalog{download: download, folders: make(map[string]claims)}
+	return ReadCatalogWithDownloads(db, safepath.NewDownloads(download))
+}
+
+func ReadCatalogWithDownloads(db Reader, downloads safepath.Downloads) (*Catalog, error) {
+	c := &Catalog{downloads: downloads, folders: make(map[string]claims)}
 	rows, err := db.Query("SELECT gid, coalesce(source_path,''),coalesce(packed_path,'') FROM manga")
 	if err != nil {
 		return nil, err
@@ -52,7 +56,7 @@ func ReadCatalog(db Reader, download string) (*Catalog, error) {
 		if err := rows.Scan(&gid, &source, &rel); err != nil {
 			return nil, err
 		}
-		if source != "" && (download == "" || safepath.GalleryParent(source) != download) {
+		if source != "" && !downloads.Covers(source) {
 			c.sources = append(c.sources, source)
 		}
 		if rel != "" {
@@ -68,11 +72,11 @@ func (c *Catalog) Check(root string, sources ...string) (*Library, error) {
 		return nil, err
 	}
 	l := &Library{root: physical, owners: make(map[string][]string), folders: make(map[string][]claims)}
-	links, err := safepath.GalleryLinks(c.download)
+	roots, links, err := c.downloads.Paths()
 	if err != nil {
 		return nil, err
 	}
-	sources = append(sources, c.download)
+	sources = append(roots, sources...)
 	sources = append(sources, links...)
 	sources = append(sources, c.sources...)
 	for _, source := range sources {
