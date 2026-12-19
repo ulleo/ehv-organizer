@@ -7,6 +7,7 @@ const { progress, error, running } = useTasks()!
 const scanLabel = computed(() => {
   if (progress.value?.phase === 'scanning') return '离线扫描'
   if (progress.value?.phase === 'deep_scanning') return '深度校验'
+  if (progress.value?.phase === 'target_scanning') return '扫描目标书库'
 })
 </script>
 
@@ -36,6 +37,11 @@ const scanLabel = computed(() => {
         </p>
         <p v-else-if="progress.phase === 'organizing'" class="text-teal-800">
           整理 {{ progress.result.total }} 本 · 成功 {{ progress.result.success }} · 失败 {{ progress.result.failed }}
+        </p>
+        <p v-else-if="progress.phase === 'target_scanning'" class="text-teal-800">
+          扫描目标书库完成 · 发现 {{ progress.result.total }} 个 CBZ · 完整校验通过 {{ progress.result.verified ?? 0 }}
+          · 恢复或补录 {{ progress.result.new }} · 跟随移动 {{ progress.result.moved ?? 0 }}
+          · 缺包 {{ progress.result.missing ?? 0 }} · 未核验 {{ progress.result.unverified ?? 0 }} 处 · 需核对 {{ progress.result.review ?? 0 }}
         </p>
         <p v-else class="text-teal-800">
           <template v-if="progress.phase === 'deep_scanning'">深度校验完成 · CBZ 校验通过 {{ progress.result.verified ?? 0 }} 本 ·</template>

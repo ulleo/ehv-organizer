@@ -5,7 +5,7 @@ import LibraryBrowser from './LibraryBrowser.vue'
 import TaskBar from './TaskBar.vue'
 import FetchTagsButton from './FetchTagsButton.vue'
 import { provideTasks } from './tasks'
-import { startDeepScan, startPackAll, startScan } from './taskApi'
+import { startDeepScan, startPackAll, startScan, startTargetScan } from './taskApi'
 import Settings from './Settings.vue'
 import { resume } from './settings'
 
@@ -47,12 +47,12 @@ async function load(restore = false) {
 <template>
   <main :inert="settings || confirmPack" class="flex h-screen flex-col" :aria-busy="busy">
     <header class="flex items-center gap-2 min-[960px]:gap-3 border-b border-slate-200 bg-white px-7 py-4 [@media(max-height:640px)]:py-2"
-            :class="{ 'max-[1040px]:[&_button]:px-2!': page?.writable }">
+            :class="{ 'max-[1160px]:[&_button]:px-2! max-[880px]:[&_button]:text-[13px]!': page?.writable }">
       <svg class="size-8 shrink-0 rounded-lg bg-teal-700 p-1.5 text-white" viewBox="0 0 24 24"
            fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
         <path d="M4 4v16M9 4v16M14 5l6 14M3 15h7" />
       </svg>
-      <span :class="{ 'max-[960px]:hidden': page?.writable }" class="shrink-0 text-lg font-semibold tracking-tight">EHV Organizer</span>
+      <span :class="{ 'max-[1080px]:hidden': page?.writable }" class="shrink-0 text-lg font-semibold tracking-tight">EHV Organizer</span>
       <span v-if="page" class="ml-2 truncate border-l border-slate-200 pl-5 text-sm text-slate-500" :title="page.name">
         {{ page.name }}
       </span>
@@ -63,6 +63,8 @@ async function load(restore = false) {
               title="同步下载记录，核对路径和元数据。同一书库中已入库的作品跳过逐页校验。" @click="start(startScan)">离线扫描</button>
       <button v-if="page?.writable" class="secondary shrink-0" :disabled="busy || running" aria-haspopup="dialog"
               title="执行离线扫描并逐页校验 CBZ 图片，耗时较长" @click="deepScanDialog?.showModal()">深度校验</button>
+      <button v-if="page?.writable" class="secondary shrink-0" :disabled="busy || running"
+              title="从书库中的 CBZ 恢复或补录作品，只更新工作库，无需下载源或导出库" @click="start(startTargetScan)">扫描目标书库</button>
       <FetchTagsButton v-if="page?.writable" :disabled="busy" />
       <button v-if="page?.writable" class="secondary shrink-0" :disabled="busy || running" @click="confirmPack = true">全库打包</button>
       <button v-if="page" class="secondary shrink-0" :disabled="busy || running" @click="load()">只读打开…</button>

@@ -99,8 +99,9 @@ onMounted(load)
       </div>
       <TagGroups :session="session" primary @search-tag="$emit('searchTag', $event)" />
       <div v-if="!item.source_exists || !item.has_token" class="mt-4 rounded-lg bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-900">
-        <p v-if="!item.source_exists">源目录不存在或无法访问</p>
-        <p v-if="!item.has_token">缺少 EhViewer 元数据。请在设置中选择含本书下载记录的导出库，再离线扫描。</p>
+        <p v-if="!item.source_path && item.packed_path">未关联下载源。请保留原 CBZ，核实归属后可用它重新打包。</p>
+        <p v-else-if="!item.source_exists">源目录不存在或无法访问</p>
+        <p v-if="!item.has_token && item.source_path">缺少 EhViewer 元数据。请在设置中选择含本书下载记录的导出库，再离线扫描。</p>
       </div>
       <div v-if="editing" class="mt-4 grid grid-cols-2 gap-x-3 gap-y-2 text-xs text-slate-600">
         <label v-for="(label, key) in fields" :key="key" :class="{ 'col-span-2': key !== 'category' && key !== 'language' }">
@@ -118,7 +119,7 @@ onMounted(load)
       </div>
       <dl class="metadata">
         <template v-if="!editing">
-          <template v-if="item.final_title && item.final_title !== item.title"><dt>原标题</dt><dd>{{ item.title }}</dd></template>
+          <template v-if="item.title && item.final_title && item.final_title !== item.title"><dt>原标题</dt><dd>{{ item.title }}</dd></template>
           <template v-if="item.title_japanese"><dt>日文标题</dt><dd>{{ item.title_japanese }}</dd></template>
           <template v-if="item.sub_title"><dt>子标题</dt><dd>{{ item.sub_title }}</dd></template>
         </template>

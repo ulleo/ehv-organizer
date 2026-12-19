@@ -19,5 +19,5 @@ it('初始化打开上次的工作库，仍可切换到只读浏览', async () =
   await flushPromises()
   expect(app.get('header').text()).toContain('旧版.db')
   expect(app.get('header').text()).toContain('只读模式')
-  expect(app.get('header').text()).not.toMatch(/离线扫描|深度校验/)
+  expect(app.get('header').text()).not.toMatch(/离线扫描|深度校验|扫描目标书库/)
 })
