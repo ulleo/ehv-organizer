@@ -117,7 +117,8 @@ function createChapterDrafts(gid: string) {
     else drafts.delete(id)
   }
 
-  return { input, receive, save, discard, hasDraft: computed(() => drafts.size > 0) }
+  const saving = computed(() => Array.from(drafts.values()).some(draft => draft.saving))
+  return { input, receive, save, discard, saving, hasDraft: computed(() => drafts.size > 0) }
 }
 
 function createEditor(gid: string, canWrite: ComputedRef<boolean>, changed: () => void) {

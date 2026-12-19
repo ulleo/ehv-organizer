@@ -125,3 +125,22 @@ export function moveToTag(gid: string, { namespace, name }: TagKey): Promise<voi
 export function moveToFolder(gid: string, folder: string): Promise<void> {
   return Call.ByName(service + '.MoveManga', gid, { target_folder: folder })
 }
+
+export interface Removal {
+  gid: string
+  title: string
+  root: string
+  path: string
+  warning: string
+  confirmation: string
+  permanent: boolean
+  removed: boolean
+}
+
+export function prepareRemoval(gid: string): Promise<Removal> {
+  return Call.ByName(service + '.PrepareRemoval', gid)
+}
+
+export function removeArchive(gid: string, confirmation: string): Promise<Removal> {
+  return Call.ByName(service + '.RemoveArchive', gid, confirmation)
+}
