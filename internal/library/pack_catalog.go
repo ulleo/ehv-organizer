@@ -116,9 +116,13 @@ func (db *packSession) loadBook(reader cbz.Reader, p Paths, gid string) (cbz.Boo
 
 // Reuse a resolved library only across consecutive read-only verifications.
 // Even a failed attempt to repair a book can change the next reservation.
-func (db *packSession) batchBook(p Paths, gid string) (book cbz.Book, skip bool, err error) {
-	book, err = db.loadBook(db, p, gid)
-	if err == nil && book.Status == "packed" {
+func (db *packSession) batchBook(p Paths, gid string, staged *packJob) (book cbz.Book, skip bool, err error) {
+	if staged != nil {
+		book = staged.book
+	} else {
+		book, err = db.loadBook(db, p, gid)
+	}
+	if staged == nil && err == nil && book.Status == "packed" {
 		if db.verified == nil {
 			db.verified, err = db.checkPaths(db, p)
 		}
