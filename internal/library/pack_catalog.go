@@ -46,6 +46,11 @@ func (db *packSession) checkPaths(reader cbz.Reader, p Paths) (*cbz.Library, err
 // example from a trigger) still invalidate the catalog on the next check.
 func (db *packSession) commitArchive(tx *sql.Tx, job *packJob, root string) error {
 	book, rel := job.book, job.target.rel
+	previous, err := archivePayload(tx, book.GID)
+	if err != nil {
+		return err
+	}
+	job.originalPayload = previous
 	update, err := tx.Exec("UPDATE manga SET packed_path=?,status='packed',updated_at=strftime('%Y-%m-%d %H:%M:%f000','now') WHERE gid=?", rel, book.GID)
 	if err != nil {
 		return err

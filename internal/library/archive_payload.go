@@ -21,6 +21,11 @@ func archivePayload(db cbz.Reader, gid string) (string, error) {
 }
 
 func savePayload(tx *sql.Tx, gid, digest string) error {
+	if digest == "" {
+		// Restoring an unverified legacy registration also undoes the new proof.
+		_, err := tx.Exec("DELETE FROM config WHERE key=?", payloadKey+gid)
+		return err
+	}
 	result, err := tx.Exec(`INSERT INTO config(key,value,updated_at) VALUES(?,?,?)
  ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, payloadKey+gid, digest, timestamp())
 	if err != nil {

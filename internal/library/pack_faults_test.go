@@ -295,3 +295,42 @@ func TestPackCommitFailureRestoresEvenAfterOldPathAliasMoves(t *testing.T) {
 		t.Fatalf("恢复后应能定位原件 %v %v %v", d, readErr, err)
 	}
 }
+
+func TestLostPublicationRestoresOnlyPreviousContentProof(t *testing.T) {
+	for _, proof := range []string{"verified", "legacy"} {
+		t.Run(proof, func(t *testing.T) {
+			s, p := packSetup(t)
+			path := filepath.Join(p.Kavita, ordinary)
+			writeLegacy(t, path, oldEntry{"ComicInfo.xml", currentXML, 0}, oldEntry{"1.jpg", "old", 0})
+			old := readBytes(t, path)
+			editPack(t, s, "UPDATE manga SET packed_path=?,status='packed',notes='Updated notes'", ordinary)
+			if proof == "verified" {
+				if got := targetScan(t, s); got.Verified != 1 {
+					t.Fatal(got)
+				}
+			}
+			disk := library.PackStorage{Commit: func(tx *sql.Tx) error {
+				if err := tx.Commit(); err != nil {
+					return err
+				}
+				if err := os.Rename(path, path+".lost"); err != nil {
+					t.Fatal(err)
+				}
+				return nil
+			}}
+			if _, err := packWith(t, s, disk); err == nil || !bytes.Equal(old, readBytes(t, path)) {
+				t.Fatal("未恢复旧件", err)
+			}
+			wantMoves := 0
+			if proof == "verified" {
+				wantMoves = 1
+				if err := os.Rename(filepath.Dir(path), filepath.Join(p.Kavita, "Team")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := targetScan(t, s); got.Verified != 1 || got.Moved != wantMoves {
+				t.Fatal("回退的旧件沿用了已丢失的新指纹", got)
+			}
+		})
+	}
+}
