@@ -124,3 +124,37 @@ func TestRecoverFromTargetLibrary(t *testing.T) {
 		t.Fatal("无源重打影响了其他文件")
 	}
 }
+
+func TestRecoveredSpecialWithoutSubtitleRetainsSingleTitlePrefix(t *testing.T) {
+	root := t.TempDir()
+	shelf := filepath.Join(root, "shelf")
+	const rel = "作者/四季/SP04 插曲104.cbz"
+	original := entries(t, "104", false)
+	writeArchive(t, filepath.Join(shelf, rel), original)
+	s := library.NewDesktop(nil, filepath.Join(root, "desktop.yaml"))
+	defer shutdown(t, s)
+	_, err := s.Configure(library.Setup{Mode: "create", Paths: library.Paths{Database: filepath.Join(root, "work.db"), Kavita: shelf}})
+	check(t, err)
+	if got := complete(t, s, s.StartTargetScan); got.New != 1 {
+		t.Fatal(got)
+	}
+	d, err := s.SaveManga("ehv:104", library.MangaEdit{SubTitle: new("")})
+	check(t, err)
+	if d.SubTitle != "" || d.FinalTitle != "四季 SP04 插曲104" {
+		t.Fatal(d)
+	}
+	result, err := s.Pack(d.GID)
+	check(t, err)
+	if result.Path != rel || !result.Rebuild {
+		t.Fatal("重打重复拼接了特典编号", result)
+	}
+	original[0].data = bytes.Replace(original[0].data, []byte("  <SubTitle>插曲104</SubTitle>\n"), nil, 1)
+	checkArchiveEntries(t, filepath.Join(shelf, rel), original)
+	_, err = s.SaveManga(d.GID, library.MangaEdit{FinalTitle: new("四季 SP04 手工书名")})
+	check(t, err)
+	result, err = s.Pack(d.GID)
+	check(t, err)
+	if result.Path != "作者/四季/SP04 四季 SP04 手工书名.cbz" {
+		t.Fatal("手工标题不应被当作恢复时的组合标题", result)
+	}
+}

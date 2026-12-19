@@ -97,6 +97,12 @@ func (doc targetDescription) insert(tx *sql.Tx, rel string) error {
 		if _, err = tx.Exec(`INSERT INTO manga_series(series_id,manga_gid,chapter) VALUES(?,?,nullif(?,''))`, id, gid, chapter); err != nil {
 			return err
 		}
+		if special && doc.SubTitle != "" {
+			_, err = tx.Exec("INSERT INTO config(key,value,updated_at) VALUES(?,?,?)", cbz.RecoveredSubtitleKey(gid), doc.SubTitle, now)
+			if err != nil {
+				return err
+			}
+		}
 	}
 	return doc.insertTags(tx, gid, now)
 }
