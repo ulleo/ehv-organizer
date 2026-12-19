@@ -289,6 +289,28 @@ test('同一作品的多条路径各自保留手动展开和折叠，刷新后�
   view.unmount()
 })
 
+test('清除 GID 收起临时展开的目录，手动打开的系列保留到主动折叠目录', async () => {
+  vi.mocked(library.loadTree).mockImplementation(async () => structuredClone(folders))
+  vi.mocked(library.searchManga).mockResolvedValue(page)
+  const view = mount(LibraryBrowser, { props: { initial: page } })
+  await click(view, '目录树')
+  const search = view.get('[aria-label="搜索目录树"]')
+  const expanded = (title: string) => view.get(`button[title="${title}"]`).attributes('aria-expanded')
+  await search.setValue(a.gid)
+  await click(view, '春夏')
+  await click(view, '春夏')
+  await search.setValue('')
+  expect(expanded('作者')).toBe('false')
+  await view.vm.refresh()
+  await click(view, '作者')
+  expect(expanded('春夏')).toBe('true')
+  expect(expanded('合集')).toBe('false')
+  await click(view, '作者')
+  await click(view, '作者')
+  expect(expanded('春夏')).toBe('false')
+  view.unmount()
+})
+
 test('跨目录的同一系列独立展开，刷新保留所在目录和当前选择', async () => {
   vi.mocked(library.loadTree).mockImplementation(async () => structuredClone(folders))
   vi.mocked(library.searchManga).mockResolvedValue(page)
@@ -334,6 +356,22 @@ test.each([false, true])('从列表定位后展开路径并滚动，刷新不抢
   }
 })
 
+test.each([['organized', 'organized'], ['packed', '']])('从列表定位同一本时优先匹配关键词的系列，仅清除冲突的状态 %s', async (status, expected) => {
+  vi.mocked(library.loadTree).mockResolvedValue(folders)
+  vi.mocked(library.getDetail).mockResolvedValue(detail)
+  const view = mount(LibraryBrowser, { props: { initial: page } })
+  await click(view, '目录树')
+  await view.get('[aria-label="搜索目录树"]').setValue('Ch.1 春')
+  await view.get('[aria-label="目录树状态"]').setValue(status)
+  await click(view, '漫画列表')
+  await click(view, '四季')
+  await click(view, '在树中定位')
+  expect(view.get('button[aria-current="true"]').attributes('title')).toBe('Ch.1 春')
+  expect(view.get<HTMLInputElement>('[aria-label="搜索目录树"]').element.value).toBe('Ch.1 春')
+  expect(view.get<HTMLSelectElement>('[aria-label="目录树状态"]').element.value).toBe(expected)
+  view.unmount()
+})
+
 test('树内重复定位保留当前系列和编辑草稿，仅清除挡住该漫画的筛选', async ({ onTestFinished }) => {
   const scroll = vi.fn()
   const original = HTMLElement.prototype.scrollIntoView
@@ -366,7 +404,7 @@ test('树内重复定位保留当前系列和编辑草稿，仅清除挡住该�
   await search.setValue('')
   expect(view.get('button[title="合集"]').attributes('aria-expanded')).toBe('true')
   await status.setValue('organized')
-  await search.setValue('冬')
+  await search.setValue('Ch.2 春')
   await locate('', 'organized')
   await search.setValue('春')
   await status.setValue('packed')
@@ -437,8 +475,10 @@ test('只读库可在右侧打开系列成员，不调用工作库的系列管�
   await click(view, '目录树')
   await click(view, '作者')
   await click(view, '合集')
+  await view.get('[aria-label="搜索目录树"]').setValue('Ch.2 春')
   await view.get('button[aria-label="查看 Ch.1 春"]').trigger('click')
   await flushPromises()
+  expect(view.get('button[aria-current="true"]').attributes('title')).toBe('Ch.1 春')
   expect(view.get('[aria-label="漫画详情"]').text()).toContain(a.gid)
   expect(getSeries).not.toHaveBeenCalled()
   view.unmount()

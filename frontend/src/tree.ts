@@ -83,9 +83,14 @@ function sameNode(node: TreeNode, target: TreeNode) {
 }
 
 // A series can span folders, and one book can appear in several series.
-function preferredPath(nodes: TreeNode[], match: (node: TreeNode) => boolean, within?: TreeNode) {
+function preferredPath(
+  nodes: TreeNode[], match: (node: TreeNode) => boolean, within?: TreeNode,
+  matchesKeyword?: (node: TreeNode) => boolean,
+) {
   const local = within && findPath(nodes, (node, parent) => match(node) && !!parent && sameNode(parent, within))
-  return local ?? findPath(nodes, match)
+  if (local) return local
+  const filtered = matchesKeyword && findPath(nodes, node => match(node) && matchesKeyword(node))
+  return filtered ?? findPath(nodes, match)
 }
 
 export function useTreeNavigation(filters: Ref<TreeFilters>) {
@@ -118,12 +123,9 @@ export function useTreeNavigation(filters: Ref<TreeFilters>) {
     for (const child of folder.children ?? []) if (child.series_id) manual.delete(child)
   }
 
-  watch(matches, (next, previous) => {
+  watch(matches, next => {
     for (const [node, open] of manual) {
       if (!open && !next?.gidPath.has(node)) manual.delete(node)
-    }
-    for (const node of previous?.gidPath ?? []) {
-      if (!node.gid && !node.series_id && !rows.expanded(node)) resetSeries(node)
     }
   })
 
@@ -148,7 +150,7 @@ export function useTreeNavigation(filters: Ref<TreeFilters>) {
     const current = selected.value
     const path = current?.gid === gid
       ? findPath(nodes, node => node === current)
-      : preferredPath(nodes, node => node.gid === gid, current)
+      : preferredPath(nodes, node => node.gid === gid, current, matches.value?.matchesKeyword)
     const book = path?.at(-1)
     if (!path || !book) return false
     const { keyword, status } = filters.value
@@ -182,7 +184,8 @@ export function useTreeNavigation(filters: Ref<TreeFilters>) {
           if (!prior) continue
           const open = before.get(prior)
           if (open !== undefined) manual.set(node, open)
-          if (!node.series_id && rows.expanded(node) && prior.children && node.children) {
+          // A temporary GID expansion can leave a manually opened series in a closed folder.
+          if (!node.series_id && prior.children && node.children) {
             restore(prior.children, node.children)
           }
         }
