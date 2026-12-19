@@ -74,6 +74,10 @@ func reconcile(tx *sql.Tx, p Paths, available bool, conflicts map[string]bool, m
 			return err
 		}
 	}
+	use := quickReconcile
+	if mode != quickScan {
+		use = deepReconcile
+	}
 	warned := false
 	for i, r := range records {
 		report(i+1, len(records), "核对源目录和 CBZ · "+r.gid)
@@ -99,45 +103,28 @@ func reconcile(tx *sql.Tx, p Paths, available bool, conflicts map[string]bool, m
 		if r.status != "packed" && r.status != "organized" {
 			continue
 		}
-		problem := errors.New("CBZ 不存在")
+		book := cbz.Book{GID: r.gid, Status: r.status}
 		if lib != nil {
-			book, err := cbz.Load(tx, r.gid)
+			book, err = cbz.Load(tx, r.gid)
 			if err != nil {
 				return err
 			}
-			// A previous deep scan may have found a bad page. Matching XML
-			// alone must never restore that book or move it to a new root.
-			if mode == quickScan && r.status == "packed" && r.root == lib.Root() {
-				problem = lib.VerifyMetadata(book)
-			} else {
-				problem = lib.Verify(book)
-				if problem == nil {
-					result.Verified++
-				}
-			}
 		}
-		if problem != nil {
-			if r.status == "packed" {
-				if err := MarkStale(tx, r.gid); err != nil {
-					return err
-				}
-				result.StalePacked++
-			}
-			if r.archive != "" {
-				result.Warnings = append(result.Warnings, fmt.Sprintf("%s：%v，保持待重打。", r.gid, problem))
-			}
-			continue
+		review := reviewArchive(lib, book, r.root, use)
+		if err := review.apply(tx, r.gid); err != nil {
+			return err
 		}
-		if r.root != lib.Root() {
-			if err := registerArchive(tx, r.gid, lib.Root()); err != nil {
-				return err
-			}
+		if review.verified {
+			result.Verified++
 		}
-		if r.status == "organized" {
-			if _, err := tx.Exec("UPDATE manga SET status='packed',updated_at=? WHERE gid=?", timestamp(), r.gid); err != nil {
-				return err
-			}
+		if review.stale {
+			result.StalePacked++
+		}
+		if review.restored {
 			result.RestoredPacked++
+		}
+		if review.problem != nil && r.archive != "" {
+			result.Warnings = append(result.Warnings, fmt.Sprintf("%s：%v，保持待重打。", r.gid, review.problem))
 		}
 	}
 	return nil

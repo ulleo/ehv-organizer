@@ -89,11 +89,8 @@ func verifyLibrarySwitch(p Paths) error {
 			if err != nil {
 				return err
 			}
-			if lib.Verify(book) != nil {
-				if err := MarkStale(tx, gid); err != nil {
-					return err
-				}
-			} else if err := registerArchive(tx, gid, lib.Root()); err != nil {
+			// The query above selects only books registered to a different root.
+			if err := reviewArchive(lib, book, "", switchLibrary).apply(tx, gid); err != nil {
 				return err
 			}
 		}

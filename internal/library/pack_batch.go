@@ -123,7 +123,7 @@ func (disk packStorage) runBatch(pool *sql.DB, p Paths, report tasks.Report, gid
 			if db.verified == nil {
 				db.verified, err = db.checkPaths(db, p)
 			}
-			if err == nil && db.verified.Verify(book) == nil {
+			if err == nil && reviewArchive(db.verified, book, "", skipPacking).verified {
 				r.Skipped++
 				continue
 			}

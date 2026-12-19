@@ -323,3 +323,32 @@ func TestRevealPackedFolderUsesHistoricalRootAndBothSeparators(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyScanRestoresOrganizedBookAfterLibrarySwitch(t *testing.T) {
+	s, p := packSetup(t)
+	if _, err := s.Pack("ehv:42"); err != nil {
+		t.Fatal(err)
+	}
+	// Leave a valid copy in both roots. A different packed book ensures
+	// switching runs its verification even though this one awaits repacking.
+	editPack(t, s, `UPDATE manga SET status='organized' WHERE gid='ehv:42';
+		INSERT INTO manga(gid,title,source_path,target_folder,packed_path,status,created_at,updated_at)
+		VALUES('ehv:43','Other',?,'Artist','Artist/Other.cbz','packed',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`, filepath.Join(p.Download, "43-Other"))
+	next := t.TempDir()
+	if err := os.CopyFS(next, os.DirFS(p.Kavita)); err != nil {
+		t.Fatal(err)
+	}
+	s = switchArchiveRoot(t, s, next)
+	for _, gid := range []string{"ehv:42", "ehv:43"} {
+		if d, err := s.Detail(gid); err != nil || d.Status != "organized" || d.PackedPath == "" {
+			t.Fatalf("切库后应保留待重打路径 %s: %+v %v", gid, d, err)
+		}
+	}
+	got := scan(t, s)
+	if got.Result == nil || got.Result.RestoredPacked != 1 || got.Result.Verified != 1 {
+		t.Fatal(got)
+	}
+	if d, err := s.Detail("ehv:42"); err != nil || d.Status != "packed" || d.PackedPath != ordinary {
+		t.Fatal(d, err)
+	}
+}
