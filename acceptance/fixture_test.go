@@ -59,21 +59,25 @@ func seed(t *testing.T, root string) {
 			}
 		}
 		if packed, ok := row[2].(string); ok {
-			path := filepath.Join(paths["kavita_library"], packed)
-			check(t, os.MkdirAll(filepath.Dir(path), 0700))
-			file, err := os.Create(path)
-			check(t, err)
-			archive := zip.NewWriter(file)
-			for _, entry := range entries(t, n, true) {
-				w, err := archive.Create(entry.name)
-				check(t, err)
-				_, err = w.Write(entry.data)
-				check(t, err)
-			}
-			check(t, archive.Close())
-			check(t, file.Close())
+			writeArchive(t, filepath.Join(paths["kavita_library"], packed), entries(t, n, true))
 		}
 	}
+}
+
+func writeArchive(t *testing.T, path string, contents []entry) {
+	t.Helper()
+	check(t, os.MkdirAll(filepath.Dir(path), 0700))
+	file, err := os.Create(path)
+	check(t, err)
+	archive := zip.NewWriter(file)
+	for _, entry := range contents {
+		w, err := archive.Create(entry.name)
+		check(t, err)
+		_, err = w.Write(entry.data)
+		check(t, err)
+	}
+	check(t, archive.Close())
+	check(t, file.Close())
 }
 
 func fixturePage(n, name string) []byte {
@@ -99,10 +103,14 @@ func entries(t *testing.T, n string, original bool) []entry {
 
 func checkArchive(t *testing.T, path, n string, original bool) {
 	t.Helper()
+	checkArchiveEntries(t, path, entries(t, n, original))
+}
+
+func checkArchiveEntries(t *testing.T, path string, want []entry) {
+	t.Helper()
 	cb, err := zip.OpenReader(path)
 	check(t, err)
 	defer cb.Close()
-	want := entries(t, n, original)
 	if len(cb.File) != len(want) {
 		t.Fatalf("%s 条目数 %d", path, len(cb.File))
 	}
