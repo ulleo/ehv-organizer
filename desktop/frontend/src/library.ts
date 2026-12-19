@@ -78,6 +78,11 @@ export function loadTree(): Promise<TreeNode[]> {
 export type Editable = Pick<Detail, 'is_special' | 'title' | 'title_japanese' | 'final_title' | 'sub_title' | 'language' | 'category' | 'notes' | 'status'>
 
 export type TagKey = Pick<Tag, 'namespace' | 'name'>
+
+export function searchByTag(page: number, { namespace, name }: TagKey, status: string): Promise<Page> {
+  return Call.ByName(service + '.SearchByTag', page, { namespace, name }, status)
+}
+
 export interface TagSuggestion extends TagKey {
   display_name: string | null
   usage: number

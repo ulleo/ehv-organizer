@@ -1,8 +1,14 @@
 import { computed, inject, onUnmounted, provide, reactive, ref, type ComputedRef, type InjectionKey } from 'vue'
-import { getDetail, saveManga, setTagManual, type Detail, type Editable, type MangaEdit, type Tag, type TagSuggestion } from './library'
+import { getDetail, saveManga, setTagManual, type Detail, type Editable, type MangaEdit, type Tag, type TagKey, type TagSuggestion } from './library'
 import { createSinglePack, useTasks } from './tasks'
 
 const keys = ['is_special', 'title', 'title_japanese', 'final_title', 'sub_title', 'category', 'language', 'notes', 'status'] as const
+
+export const tagHeadings: Record<string, string> = { artist: '作者', group: '社团', cosplayer: 'Cosplayer', language: '语言标签' }
+
+export function tagHeading(namespace: string) {
+  return Object.hasOwn(tagHeadings, namespace) ? tagHeadings[namespace] : namespace
+}
 
 export function tagLabel(tag: Pick<TagSuggestion, 'display_name' | 'name'>) {
   // Use translation text without requesting remote Markdown icons.
@@ -71,7 +77,8 @@ function createEditor(gid: string, canWrite: ComputedRef<boolean>, changed: () =
   const canSave = computed(() => canWrite.value && !saving.value)
   const feedback = ref('')
   const namespace = ref('')
-  const name = ref('')
+  // The general tag field uses the empty key. Inline fields keep independent drafts.
+  const tagInputs = reactive(new Map<string, string>())
   // Chapters are saved separately from the manga fields and tags.
   const chapterDrafts = reactive(new Map<number, string>())
   const submitting = ref<TagChanges>(new Map())
@@ -122,22 +129,21 @@ function createEditor(gid: string, canWrite: ComputedRef<boolean>, changed: () =
     feedback.value = ''
   }
 
-  function addTag(choice?: TagSuggestion) {
+  function addTag(choice: TagKey & { display_name?: string | null }) {
     const tag = {
-      namespace: choice?.namespace ?? namespace.value.trim(), name: choice?.name ?? name.value.trim(),
-      id: 0, display_name: choice?.display_name ?? '', origin: 'manual',
+      namespace: choice.namespace, name: choice.name,
+      id: 0, display_name: choice.display_name ?? '', origin: 'manual',
     }
     if (!tag.namespace || !tag.name) {
       feedback.value = '请输入标签命名空间和名称。'
-      return
+      return false
     }
     if (tags.value.some(t => keyOf(t) === keyOf(tag))) {
       feedback.value = '标签已存在。'
-      return
+      return false
     }
     editTag(tag, false)
-    namespace.value = tag.namespace
-    name.value = ''
+    return true
   }
 
   const changes = computed(() => Object.fromEntries(
@@ -145,7 +151,7 @@ function createEditor(gid: string, canWrite: ComputedRef<boolean>, changed: () =
   ))
   const dirty = computed(() => edits.value.size > 0 || Object.keys(changes.value).length > 0)
   // The tag input and chapter numbers are drafts too, but are not part of saveManga.
-  const hasDraft = computed(() => dirty.value || !!name.value || chapterDrafts.size > 0)
+  const hasDraft = computed(() => dirty.value || tagInputs.size > 0 || chapterDrafts.size > 0)
 
   function discard() {
     if (saving.value || !item.value) return
@@ -153,7 +159,8 @@ function createEditor(gid: string, canWrite: ComputedRef<boolean>, changed: () =
     form.value = { ...item.value }
     edits.value.clear()
     chapterDrafts.clear()
-    name.value = namespace.value = feedback.value = ''
+    tagInputs.clear()
+    namespace.value = feedback.value = ''
     editing.value = false
   }
 
@@ -191,7 +198,7 @@ function createEditor(gid: string, canWrite: ComputedRef<boolean>, changed: () =
     }
   }
 
-  return { item, form, load, error, editing, saving, canSave, save, discard, dirty, hasDraft, feedback, tags, editTag, addTag, namespace, name, chapterDrafts }
+  return { item, form, load, error, editing, saving, canSave, save, discard, dirty, hasDraft, feedback, tags, editTag, addTag, namespace, tagInputs, chapterDrafts }
 }
 
 export type Editor = ReturnType<typeof createEditor>

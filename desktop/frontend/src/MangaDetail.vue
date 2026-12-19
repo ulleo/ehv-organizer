@@ -2,7 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { Clipboard } from '@wailsio/runtime'
 import { reveal, revealPacked } from './settings'
-import { visitGallery } from './library'
+import { visitGallery, type Tag } from './library'
 import { useLibraryViews } from './editor'
 import SeriesMembership from './SeriesMembership.vue'
 import TagGroups from './TagGroups.vue'
@@ -13,10 +13,10 @@ import FetchTagsButton from './FetchTagsButton.vue'
 import { states } from './status'
 
 const props = defineProps<{ gid: string; locate?: boolean }>()
-defineEmits<{ close: []; locate: [] }>()
+defineEmits<{ close: []; locate: []; searchTag: [tag: Tag] }>()
 const { writable, editor } = useLibraryViews()
 const session = editor(props.gid)
-const { item, form, load, error, editing, saving, canSave, save, discard, dirty, hasDraft, feedback, name } = session
+const { item, form, load, error, editing, saving, canSave, save, discard, dirty, hasDraft, feedback, tagInputs } = session
 const fields = {
   title: '原标题', title_japanese: '日文标题', final_title: '整理后标题',
   sub_title: '子标题', category: '分类', language: '语言',
@@ -96,7 +96,7 @@ onMounted(load)
         <span v-if="item.is_special" class="rounded-md bg-violet-50 px-2 py-1 text-violet-800">特典</span>
         <span class="text-slate-600">{{ [item.category, item.language].filter(Boolean).join(' · ') }}</span>
       </div>
-      <TagGroups :session="session" primary />
+      <TagGroups :session="session" primary @search-tag="$emit('searchTag', $event)" />
       <div v-if="!item.source_exists || !item.has_token" class="mt-4 rounded-lg bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-900">
         <p v-if="!item.source_exists">源目录不存在或无法访问</p>
         <p v-if="!item.has_token">缺少 EhViewer 元数据。请在设置中选择含本书下载记录的导出库，再离线扫描。</p>
@@ -139,7 +139,7 @@ onMounted(load)
           <dt>备注</dt><dd class="whitespace-pre-wrap">{{ item.notes || '暂无备注' }}</dd>
         </template>
       </dl>
-      <TagGroups :session="session" />
+      <TagGroups :session="session" @search-tag="$emit('searchTag', $event)" />
       <TagEditor v-if="editing" :session="session" />
       <OrganizeManga v-if="writable" :item="item" :saving="saving" />
       <dl class="metadata border-t border-slate-100 pt-4">
@@ -162,7 +162,7 @@ onMounted(load)
       <span v-if="feedback || (hasDraft && !saving)" role="status"
             class="mr-auto text-xs text-slate-600">{{ feedback }} {{ dirty && !saving ? '有未保存修改' : '' }}
         <span v-if="session.chapterDrafts.size" class="text-amber-800">章节编号待更新</span>
-        <span v-if="name" class="text-amber-800">标签尚未添加</span>
+        <span v-if="tagInputs.size" class="text-amber-800">标签尚未添加</span>
       </span>
       <FetchTagsButton :gids="[gid]" :disabled="saving" />
       <PackButton :item="item" :saving="saving" />

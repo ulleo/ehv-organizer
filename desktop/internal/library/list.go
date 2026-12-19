@@ -21,7 +21,20 @@ type Stats struct {
 	Error     int `json:"error"`
 }
 
+type listFilter struct {
+	keyword, status string
+	tag             *TagKey
+}
+
 func (s *Service) Search(number int, keyword, status string) (*Page, error) {
+	return s.search(number, listFilter{keyword: keyword, status: status})
+}
+
+func (s *Service) SearchByTag(number int, key TagKey, status string) (*Page, error) {
+	return s.search(number, listFilter{tag: &key, status: status})
+}
+
+func (s *Service) search(number int, filter listFilter) (*Page, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	db, err := s.openView()
@@ -29,7 +42,7 @@ func (s *Service) Search(number int, keyword, status string) (*Page, error) {
 		return nil, err
 	}
 	defer db.Close()
-	page, err := queryPage(db, s.path, number, keyword, status)
+	page, err := queryPage(db, s.path, number, filter)
 	if err == nil {
 		page.Writable = s.identity != nil
 	}
@@ -42,7 +55,7 @@ func readPage(path string, number int) (*Page, error) {
 		return nil, err
 	}
 	defer db.Close()
-	return queryPage(db, path, number, "", "")
+	return queryPage(db, path, number, listFilter{})
 }
 
 var tagImage = regexp.MustCompile(`!\[[^\]]*\]\([^)]*\)`)
@@ -82,14 +95,9 @@ func matchingTagIDs(db sqliteReader, keyword string) ([]int, error) {
 	return ids, nil
 }
 
-func listFilter(db sqliteReader, keyword, status string) (string, []any, error) {
-	// Accept a copied GID or its number without changing the literal substring query.
-	gid := "ehv:" + strings.TrimPrefix(strings.ToLower(strings.TrimSpace(keyword)), "ehv:")
-	args := []any{keyword, status, gid}
-	// instr treats %, _, and backslashes literally.
-	match := `?1 = '' OR gid = ?3 OR instr(lower(title),lower(?1)) OR instr(lower(final_title),lower(?1))`
+func (f listFilter) where(db sqliteReader) (string, []any, error) {
 	var japanese, tags bool
-	if keyword != "" {
+	if f.keyword != "" || f.tag != nil {
 		// Some read-only libraries have just the basic manga columns.
 		err := db.QueryRow(`SELECT
             EXISTS(SELECT 1 FROM pragma_table_info('manga') WHERE lower(name)='title_japanese'),
@@ -99,11 +107,25 @@ func listFilter(db sqliteReader, keyword, status string) (string, []any, error) 
 			return "", nil, unsupported
 		}
 	}
+	if f.tag != nil {
+		if !tags {
+			return "WHERE 0", nil, nil
+		}
+		const where = `WHERE (?1 = '' OR status = ?1) AND gid IN (
+            SELECT manga_gid FROM tags WHERE tag_def_id IN (
+                SELECT id FROM tag_definitions WHERE namespace = ?2 AND name = ?3))`
+		return where, []any{f.status, f.tag.Namespace, f.tag.Name}, nil
+	}
+	// Accept a copied GID or its number without changing the literal substring query.
+	gid := "ehv:" + strings.TrimPrefix(strings.ToLower(strings.TrimSpace(f.keyword)), "ehv:")
+	args := []any{f.keyword, f.status, gid}
+	// instr treats %, _, and backslashes literally.
+	match := `?1 = '' OR gid = ?3 OR instr(lower(title),lower(?1)) OR instr(lower(final_title),lower(?1))`
 	if japanese {
 		match += ` OR instr(lower(title_japanese),lower(?1))`
 	}
 	if tags {
-		ids, err := matchingTagIDs(db, keyword)
+		ids, err := matchingTagIDs(db, f.keyword)
 		if err != nil {
 			return "", nil, err
 		}
@@ -120,13 +142,13 @@ func listFilter(db sqliteReader, keyword, status string) (string, []any, error) 
 	return `WHERE (` + match + `) AND (?2 = '' OR status = ?2)`, args, nil
 }
 
-func queryPage(db sqliteReader, path string, number int, keyword, status string) (*Page, error) {
+func queryPage(db sqliteReader, path string, number int, filter listFilter) (*Page, error) {
 	if number < 1 {
 		return nil, errors.New("页码必须大于零。")
 	}
 	page := Page{Name: filepath.Base(path), Page: number, PageSize: 20, Items: []Manga{}}
 	stats := &page.Stats
-	where, args, err := listFilter(db, keyword, status)
+	where, args, err := filter.where(db)
 	if err != nil {
 		return nil, err
 	}
@@ -138,10 +160,14 @@ func queryPage(db sqliteReader, path string, number int, keyword, status string)
 		return nil, unsupported
 	}
 	page.Page = min(number, max(1, (page.Total+page.PageSize-1)/page.PageSize))
-	// Put the exact GID first, then preserve the original order across page boundaries.
+	order := "updated_at DESC, rowid"
+	if filter.tag == nil {
+		// Put the exact GID first only for a text query.
+		order = "gid = ?3 DESC, " + order
+	}
 	rows, err := db.Query(`SELECT gid, coalesce(token, '') <> '', title, coalesce(final_title, ''),
         coalesce(category, ''), coalesce(language, ''), status, replace(updated_at, ' ', 'T')
-        FROM manga `+where+` ORDER BY gid = ?3 DESC, updated_at DESC, rowid LIMIT ? OFFSET ?`,
+        FROM manga `+where+` ORDER BY `+order+` LIMIT ? OFFSET ?`,
 		append(args, page.PageSize, (page.Page-1)*page.PageSize)...)
 	if err != nil {
 		return nil, unsupported

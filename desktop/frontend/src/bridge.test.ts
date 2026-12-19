@@ -1,7 +1,7 @@
 import { shallowMount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { dialogs, enableActionLogging, service } from './bridge'
-import { openLibrary, saveManga, searchManga } from './library'
+import { openLibrary, saveManga, searchByTag, searchManga } from './library'
 import { configure, selectPath, syncTags, type Setup } from './settings'
 import { startDeepScan, startScan, taskProgress } from './taskApi'
 import { updateSeries } from './series'
@@ -44,6 +44,13 @@ it('只记录方法、结果和耗时，不传搜索词、返回内容、路径�
     ['Search', 'ok', 7], ['Configure.create', 'ok', 0], ['Configure.import', 'ok', 0],
     ['Configure.open', 'ok', 0], ['Configure.save', 'ok', 0],
   ])
+})
+
+it('点标签仅发送分类和原名作为匹配条件，操作记录不含标签内容', async () => {
+  const tag = { namespace: 'artist', name: 'alpha', display_name: '甲', id: 5, origin: 'manual' }
+  await searchByTag(2, tag, 'packed')
+  expect(invoke.mock.calls).toEqual([[service + '.SearchByTag', 2, { namespace: 'artist', name: 'alpha' }, 'packed']])
+  expect(log.mock.calls).toEqual([['SearchByTag', 'ok', expect.any(Number)]])
 })
 
 it('离线扫描和深度校验分别调用对应的无参数任务入口', async () => {
