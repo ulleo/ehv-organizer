@@ -14,10 +14,11 @@ import (
 )
 
 type profile struct {
-	Downloads []string `yaml:"protected_downloads,omitempty"`
-	Sources   []string `yaml:"protected_sources,omitempty"`
-	Desktop   bool     `yaml:"desktop"`
-	Paths     Paths    `yaml:"paths"`
+	ResolvedRoots bool     `yaml:"resolved_download_roots,omitempty"`
+	Downloads     []string `yaml:"protected_downloads,omitempty"`
+	Sources       []string `yaml:"protected_sources,omitempty"`
+	Desktop       bool     `yaml:"desktop"`
+	Paths         Paths    `yaml:"paths"`
 }
 
 func (s *Service) Settings() Paths {
@@ -81,7 +82,10 @@ func (s *Service) savedPaths() (Paths, error) {
 }
 
 func (s *Service) saveProfile(path string, p Paths) error {
-	data, err := yaml.Marshal(profile{Desktop: true, Paths: p, Sources: slices.Sorted(maps.Keys(s.sources)), Downloads: s.downloads})
+	data, err := yaml.Marshal(profile{
+		Desktop: true, Paths: p, Sources: slices.Sorted(maps.Keys(s.sources)),
+		ResolvedRoots: true, Downloads: s.downloads,
+	})
 	if err != nil {
 		return err
 	}

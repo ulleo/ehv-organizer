@@ -423,6 +423,50 @@ func TestOldProfileProtectsNewLinksUnderHistoricalDownloads(t *testing.T) {
 	}
 }
 
+func TestResumeDoesNotTreatIndividualGalleriesAsDownloadRoots(t *testing.T) {
+	for _, mode := range []string{"import", "link", "old-profile-import", "old-profile-link"} {
+		t.Run(mode, func(t *testing.T) {
+			root, download := t.TempDir(), t.TempDir()
+			gallery := filepath.Join(root, "gone", "1")
+			if err := os.MkdirAll(gallery, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(root, "missing"), filepath.Join(gallery, "1.jpg")); err != nil {
+				t.Skip(err)
+			}
+			p := library.Paths{Database: filepath.Join(root, "work.db"), Download: download}
+			history := gallery
+			if strings.HasSuffix(mode, "import") {
+				s := desktop(t, root)
+				if _, err := s.Configure(library.Setup{Mode: "import", LegacyDatabase: makeLegacy(t, root, ""), Paths: p}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				link := filepath.Join(download, "1-book")
+				galleryLink(t, gallery, link)
+				scanLibrary(t, p)
+				history += "\n  - " + link
+			}
+			if strings.HasPrefix(mode, "old-profile-") {
+				yaml := "desktop: true\npaths:\n  database: " + p.Database + "\n  ehviewer_download: " + download +
+					"\nprotected_downloads:\n  - " + download + "\n  - " + filepath.Join(root, "moved") +
+					"\nprotected_sources:\n  - " + download + "\n  - " + history + "\n"
+				if err := os.WriteFile(filepath.Join(root, "profile", "desktop.yaml"), []byte(yaml), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s := desktop(t, root)
+			if _, err := s.Resume(); err != nil {
+				t.Fatalf("漫画内失效的图片链接不应阻止重开：%v", err)
+			}
+			p.Kavita = gallery
+			if _, err := s.Configure(library.Setup{Mode: "save", Paths: p}); err == nil {
+				t.Fatal("漫画目录仍然必须只读")
+			}
+		})
+	}
+}
+
 func TestScanPersistsPhysicalRootFromEarlierProfile(t *testing.T) {
 	root, original, active := t.TempDir(), t.TempDir(), t.TempDir()
 	alias := filepath.Join(root, "alias")
