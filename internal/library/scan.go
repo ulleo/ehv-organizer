@@ -124,8 +124,25 @@ func (s *Service) scan(db *sql.DB, p Paths, report tasks.Report, mode scanMode) 
 		return result, err
 	}
 	defer tx.Rollback()
+	unlinked, err := unlinkedBooks(tx)
+	if err != nil {
+		return result, err
+	}
+	var library *cbz.Library
+	if available && len(unlinked) > 0 {
+		library, err = cbz.NewLibrary(tx, p.Kavita, p.Download, p.Export)
+		if err != nil {
+			return result, err
+		}
+	}
 	for i, folder := range folders {
 		report(i+1, len(folders), "正在扫描 "+filepath.Base(folder.path))
+		if path, ok := unlinked[folder.gid]; ok {
+			if err := reconnectSource(tx, library, folder, path, &result); err != nil {
+				return result, err
+			}
+			continue
+		}
 		g := data[folder.gid]
 		// Without the library, only an effective metadata change can
 		// invalidate an existing archive. Preserve all other previous states.
