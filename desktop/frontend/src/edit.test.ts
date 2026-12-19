@@ -48,10 +48,22 @@ async function open(writable = true, detail = book) {
   return wrapper
 }
 
-test('只在工作库显示编辑器，保存后列表、统计和当前详情显示新状态和旧路径', async () => {
+async function openEditor(detail = book) {
+  const view = await open(true, detail)
+  await click(view, '编辑')
+  return view
+}
+
+test('工作库默认浏览，保存后回到浏览并更新列表、统计和当前详情，保留旧路径', async () => {
   const readonly = await open(false)
   expect(readonly.find('textarea').exists()).toBe(false)
+  expect(readonly.get('aside').text()).not.toContain('编辑')
   const view = await open()
+  const detail = view.get('aside')
+  expect(detail.find('input, textarea, select').exists()).toBe(false)
+  expect(detail.text()).toContain('旧备注')
+  expect(detail.text()).toContain('重新打包')
+  await click(view, '编辑')
   const saved: library.Detail = { ...book, status: 'organized', notes: '', final_title: '整理名' }
   vi.mocked(library.saveManga).mockResolvedValue(saved)
   vi.mocked(library.searchManga).mockResolvedValue({
@@ -65,6 +77,9 @@ test('只在工作库显示编辑器，保存后列表、统计和当前详情�
   expect(view.find('[aria-label="仪表盘"]').text()).toMatch(/已整理\s*1/)
   expect(view.get('aside').text()).toContain('待重打')
   expect(view.get('aside').text()).toContain('作者/原题.cbz')
+  expect(detail.find('textarea').exists()).toBe(false)
+  expect(detail.text()).toContain('暂无备注')
+  await click(view, '编辑')
   expect(value(view, '备注').element.value).toBe('')
 })
 
@@ -76,7 +91,7 @@ function deferred<T>() {
 }
 
 test.each([true, false])('保存中改回原值并切换、重开，保留两本的草稿和最新状态，保存先返回 %s', async saveFirst => {
-  const view = await open()
+  const view = await openEditor()
   const pending = deferred<library.Detail>()
   const refresh = deferred<library.Detail>()
   const saved = { ...book, notes: '确认', status: 'organized' as const }
@@ -85,6 +100,7 @@ test.each([true, false])('保存中改回原值并切换、重开，保留两本
   await click(view, '保存')
   await value(view, '备注').setValue('旧备注')
   await click(view, '另一册')
+  await click(view, '编辑')
   await value(view, '子标题').setValue('别册草稿')
   vi.mocked(library.getDetail).mockReturnValueOnce(refresh.promise)
   await click(view, '原题')
@@ -125,12 +141,18 @@ test.each([false, true])('详情分组展示作者、社团、Cosplayer、语言
   const rest = detail.get('[aria-label="其他标签"]')
   expect(rest.text()).toContain('character:林 (lin)')
   expect(rest.text()).not.toMatch(/alpha|beta|circle|alex|translated/)
-  expect(authors.findAll('button')).toHaveLength(writable ? 4 : 0)
+  expect(authors.findAll('button')).toHaveLength(0)
   expect(authors.text()).toContain('手动')
+  if (writable) {
+    await click(view, '编辑')
+    expect(authors.findAll('button')).toHaveLength(4)
+    await click(view, '返回浏览')
+    expect(authors.findAll('button')).toHaveLength(0)
+  }
 })
 
 test('空标签组不从目录名或作品语言推断，增删作者立刻反映在草稿里', async () => {
-  const view = await open()
+  const view = await openEditor()
   for (const group of ['作者', '社团', 'Cosplayer', '语言标签']) {
     expect(view.get('[aria-label="' + group + '"]').text()).toBe('未设置')
   }
@@ -152,8 +174,71 @@ async function addTag(view: VueWrapper, name: string, namespace = 'artist') {
   await view.get('aside form').trigger('submit')
 }
 
+test('放弃只清除当前作品的本地草稿，恢复最新内容并保留已更新的标签来源', async () => {
+  const original = { ...book, tags: [automatic], series: [{ id: 4, name: '四季', chapter: '1' }] }
+  const view = await openEditor(original)
+  await value(view, '备注').setValue('草稿')
+  await value(view, '四季章节').setValue('9')
+  await addTag(view, '未保存的作者')
+  await value(view, '标签名称').setValue('未添加')
+  vi.mocked(library.setTagManual).mockResolvedValueOnce({
+    ...original, notes: '最新备注', tags: [{ ...automatic, origin: 'manual' }],
+  })
+  await view.get('[aria-label="标为手动 artist:自动"]').trigger('click')
+  await flushPromises()
+  expect(value(view, '备注').element.value).toBe('草稿')
+  await click(view, '放弃修改')
+  expect(view.get('aside').text()).toContain('最新备注')
+  expect(view.get('aside').text()).not.toContain('未保存的作者')
+  expect(view.find('textarea').exists()).toBe(false)
+  await click(view, '编辑')
+  expect(view.find('[aria-label="取消手动 artist:自动"]').exists()).toBe(true)
+  expect(value(view, '四季章节').element.value).toBe('1')
+  expect(value(view, '标签名称').element.value).toBe('')
+  expect(value(view, '命名空间').element.value).toBe('')
+  expect(library.saveManga).not.toHaveBeenCalled()
+})
+
+test('切到另一册后标签来源更新成功，回到没有草稿的漫画时仍是浏览模式', async () => {
+  const view = await openEditor({ ...book, tags: [automatic] })
+  const pending = deferred<library.Detail>()
+  vi.mocked(library.setTagManual).mockReturnValueOnce(pending.promise)
+  await view.get('[aria-label="标为手动 artist:自动"]').trigger('click')
+  await click(view, '另一册')
+  const saved = { ...book, tags: [{ ...automatic, origin: 'manual' }] }
+  pending.resolve(saved)
+  await flushPromises()
+  vi.mocked(library.getDetail).mockResolvedValueOnce(saved)
+  await click(view, '原题')
+  expect(view.get('[aria-label="作者"]').text()).toContain('手动')
+  expect(view.find('textarea').exists()).toBe(false)
+})
+
+test('保存期间不能放弃，单独的章节草稿在保存和切书后仍能继续编辑', async () => {
+  const original = { ...book, series: [{ id: 4, name: '四季', chapter: '1' }] }
+  const view = await openEditor(original)
+  await value(view, '四季章节').setValue('3')
+  await value(view, '备注').setValue('新备注')
+  const saving = deferred<library.Detail>()
+  vi.mocked(library.saveManga).mockReturnValueOnce(saving.promise)
+  await click(view, '保存修改')
+  await click(view, '放弃修改')
+  expect(value(view, '备注').element.value).toBe('新备注')
+  const saved = { ...original, notes: '新备注' }
+  saving.resolve(saved)
+  await flushPromises()
+  expect(view.text()).toContain('章节编号待更新')
+  await click(view, '另一册')
+  expect(view.find('textarea').exists()).toBe(false)
+  vi.mocked(library.getDetail).mockResolvedValueOnce(saved)
+  await click(view, '原题')
+  expect(value(view, '四季章节').element.value).toBe('3')
+  await click(view, '放弃修改')
+  expect(view.get('aside').text()).toContain('新备注')
+})
+
 test('标签按命名空间去重，新增手动标签，切换来源不会丢失未提交备注或降级', async () => {
-  const view = await open()
+  const view = await openEditor()
   await addTag(view, '手动')
   await addTag(view, ' 手动 ')
   expect(view.text()).toContain('标签已存在')
@@ -163,6 +248,7 @@ test('标签按命名空间去重，新增手动标签，切换来源不会丢�
   const saved = { ...book, tags: [manual] }
   vi.mocked(library.saveManga).mockResolvedValueOnce(saved)
   await click(view, '保存')
+  await click(view, '编辑')
   expect(view.find('[aria-label="取消手动 artist:手动"]').exists()).toBe(true)
   await value(view, '备注').setValue('草稿')
   vi.mocked(library.setTagManual).mockResolvedValueOnce({ ...saved, tags: [{ ...manual, origin: '' }] })
@@ -175,7 +261,7 @@ test('标签按命名空间去重，新增手动标签，切换来源不会丢�
 
 for (const saveFirst of [true, false]) {
   test.each([true, false])('标签时间戳相同，保存先返回 ' + saveFirst + '，刷新包含已保存的手动标签 %s', async includesManual => {
-    const view = await open()
+    const view = await openEditor()
     const save = deferred<library.Detail>()
     const read = deferred<library.Detail>()
     vi.mocked(library.saveManga).mockReturnValueOnce(save.promise)
@@ -210,6 +296,7 @@ test('从目录树保存后保留选中的作品和未完成的标签，刷新�
   await click(view, '目录树')
   await click(view, '作者')
   await click(view, '原题')
+  await click(view, '编辑')
   await value(view, '整理后标题').setValue('新标题')
   // Reproduce the missing mock response that previously escaped into the next test.
   vi.mocked(library.searchTags).mockImplementationOnce(vi.fn())
@@ -225,7 +312,7 @@ test('从目录树保存后保留选中的作品和未完成的标签，刷新�
 })
 
 test.each([true, false])('失败后重试保留备注与新增标签，刷新先返回 %s', async readFirst => {
-  const view = await open()
+  const view = await openEditor()
   const save = deferred<library.Detail>()
   const read = deferred<library.Detail>()
   vi.mocked(library.saveManga).mockReturnValueOnce(save.promise)
@@ -254,11 +341,12 @@ test.each([true, false])('失败后重试保留备注与新增标签，刷新先
   expect(view.text()).not.toContain('有未保存修改')
   expect(artistNames(view)).toContain('手动')
   expect(artistNames(view)).toContain('自动')
-  expect(value(view, '备注').element.value).toBe('待重试')
+  expect(view.get('aside').text()).toContain('待重试')
+  expect(view.find('textarea').exists()).toBe(false)
 })
 
 test('刷新中保存后，迟到的旧详情不能覆盖新状态、备注和标签', async () => {
-  const view = await open()
+  const view = await openEditor()
   const late = deferred<library.Detail>()
   await value(view, '备注').setValue('新备注')
   await click(view, '关闭详情')
@@ -268,18 +356,20 @@ test('刷新中保存后，迟到的旧详情不能覆盖新状态、备注和�
   await click(view, '保存修改')
   late.resolve(book)
   await flushPromises()
+  await click(view, '编辑')
   expect(value(view, '备注').element.value).toBe('新备注')
   expect(value(view, '整理状态').element.value).toBe('organized')
   expect(artistNames(view)).toContain('自动')
 })
 
 test('正在保存旧书时切到另一册，保留当前作品的草稿和选择', async () => {
-  const view = await open()
+  const view = await openEditor()
   const save = deferred<library.Detail>()
   vi.mocked(library.saveManga).mockReturnValueOnce(save.promise)
   await value(view, '备注').setValue('第一册')
   await click(view, '保存修改')
   await click(view, '另一册')
+  await click(view, '编辑')
   await value(view, '备注').setValue('第二册草稿')
   save.resolve({ ...book, notes: '第一册', status: 'organized' })
   await flushPromises()
@@ -289,7 +379,7 @@ test('正在保存旧书时切到另一册，保留当前作品的草稿和选�
 })
 
 test('单本重打失败刷新详情和列表，保留未提交修改，重试后区分成功及清理警告', async () => {
-  const view = await open()
+  const view = await openEditor()
   const stale = { ...book, status: 'organized' as const }
   vi.mocked(library.packManga).mockRejectedValueOnce(new Error('旧件归属冲突'))
   vi.mocked(library.getDetail).mockResolvedValueOnce(stale)
@@ -320,7 +410,7 @@ const suggestion = { namespace: 'artist', name: 'homura', display_name: '![](htt
 test('标签联想按译名选择并显示原名、使用数，保存后合并网站标签和未提交备注', async ({ onTestFinished }) => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   onTestFinished(() => { vi.useRealTimers() })
-  const view = await open()
+  const view = await openEditor()
   const name = value(view, '标签名称')
   vi.mocked(library.searchTags).mockResolvedValueOnce([suggestion])
   await name.trigger('focus')
@@ -347,6 +437,7 @@ test('标签联想按译名选择并显示原名、使用数，保存后合并�
       ? automatic : { ...manual, ...t, display_name: suggestion.display_name }),
   }))
   await click(view, '保存修改')
+  expect(view.get('aside').text()).toContain('标签尚未添加')
   expect(view.get('[aria-label="标为手动 artist:自动"]').text()).toBe('自动')
   expect(view.get('[aria-label="取消手动 artist:homura"]').text()).toBe('手动')
   expect(value(view, '备注').element.value).toBe('待保存')
@@ -356,7 +447,7 @@ test('标签联想按译名选择并显示原名、使用数，保存后合并�
 test('标签联想筛选库内自定义命名空间，忽略旧查询，键盘可选择原名或继续手动添加', async ({ onTestFinished }) => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   onTestFinished(() => { vi.useRealTimers() })
-  const view = await open()
+  const view = await openEditor()
   const name = value(view, '标签名称')
   const namespace = value(view, '命名空间')
   const late = deferred<library.TagSuggestion[]>()
@@ -396,7 +487,7 @@ test('标签联想筛选库内自定义命名空间，忽略旧查询，键盘�
 test('标签联想在查询中按 Escape 后保持关闭，搜索失败仍可提交手动名称', async ({ onTestFinished }) => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   onTestFinished(() => { vi.useRealTimers() })
-  const view = await open()
+  const view = await openEditor()
   const name = value(view, '标签名称')
   const late = deferred<library.TagSuggestion[]>()
   vi.mocked(library.searchTags).mockReturnValueOnce(late.promise).mockRejectedValueOnce(new Error('无法联想'))
@@ -418,7 +509,7 @@ test('标签联想在查询中按 Escape 后保持关闭，搜索失败仍可提
 test('关闭详情时取消防抖，未完成的联想返回后不覆盖另一本的输入', async ({ onTestFinished }) => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   onTestFinished(() => { vi.useRealTimers() })
-  const view = await open()
+  const view = await openEditor()
   const late = deferred<library.TagSuggestion[]>()
   vi.mocked(library.searchTags).mockReturnValueOnce(late.promise).mockResolvedValueOnce([suggestion])
   await value(view, '标签名称').setValue('查询中')
@@ -427,6 +518,7 @@ test('关闭详情时取消防抖，未完成的联想返回后不覆盖另一�
   await click(view, '关闭详情')
   await vi.advanceTimersByTimeAsync(250)
   await click(view, '另一册')
+  await click(view, '编辑')
   await value(view, '标签名称').setValue('小暑')
   await vi.advanceTimersByTimeAsync(250)
   late.resolve([])
@@ -436,7 +528,7 @@ test('关闭详情时取消防抖，未完成的联想返回后不覆盖另一�
 })
 
 test('手动新增标签撞上同名刷新时，草稿和保存结果都保留手动来源', async () => {
-  const view = await open()
+  const view = await openEditor()
   await addTag(view, '手动')
   await click(view, '关闭详情')
   vi.mocked(library.getDetail).mockResolvedValueOnce({ ...book, tags: [{ ...manual, origin: 'exhentai' }, automatic] })
@@ -448,6 +540,7 @@ test('手动新增标签撞上同名刷新时，草稿和保存结果都保留�
     return { ...book, tags: [{ ...manual, origin: present ? 'exhentai' : 'manual' }, automatic] }
   })
   await click(view, '保存')
+  await click(view, '编辑')
   expect(view.find('[aria-label="取消手动 artist:手动"]').exists()).toBe(true)
   expect(view.find('[aria-label="标为手动 artist:自动"]').exists()).toBe(true)
 })
@@ -490,6 +583,7 @@ test('从列表定位再返回同一本，刷新详情和切换作品仍保留�
   ] }])
   await click(view, '在树中定位')
   await click(view, '漫画列表')
+  await click(view, '编辑')
   await value(view, '备注').setValue('返回列表后编辑')
   vi.mocked(library.getDetail).mockClear()
   await view.vm.refresh()

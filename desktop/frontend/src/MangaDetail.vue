@@ -16,7 +16,7 @@ const props = defineProps<{ gid: string; locate?: boolean }>()
 defineEmits<{ close: []; locate: [] }>()
 const { writable, editor } = useLibraryViews()
 const session = editor(props.gid)
-const { item, form, load, error, saving, canSave, save, dirty, feedback } = session
+const { item, form, load, error, editing, saving, canSave, save, discard, dirty, hasDraft, feedback, name } = session
 const fields = {
   title: '原标题', title_japanese: '日文标题', final_title: '整理后标题',
   sub_title: '子标题', category: '分类', language: '语言',
@@ -101,8 +101,7 @@ onMounted(load)
         <p v-if="!item.source_exists">源目录不存在或无法访问</p>
         <p v-if="!item.has_token">缺少 EhViewer 元数据。请在设置中选择含本书下载记录的导出库，再离线扫描。</p>
       </div>
-      <OrganizeManga v-if="writable" :item="item" :saving="saving" />
-      <div v-if="writable" class="mt-4 grid grid-cols-2 gap-x-3 gap-y-2 text-xs text-slate-600">
+      <div v-if="editing" class="mt-4 grid grid-cols-2 gap-x-3 gap-y-2 text-xs text-slate-600">
         <label v-for="(label, key) in fields" :key="key" :class="{ 'col-span-2': key !== 'category' && key !== 'language' }">
           {{ label }}
           <input v-model="form[key]" :aria-label="label" class="field">
@@ -117,31 +116,32 @@ onMounted(load)
         </label>
       </div>
       <dl class="metadata">
-        <template v-if="!writable">
-        <dt>原标题</dt><dd>{{ item.title }}</dd>
-        <template v-if="item.title_japanese"><dt>日文标题</dt><dd>{{ item.title_japanese }}</dd></template>
-        <template v-if="item.sub_title"><dt>子标题</dt><dd>{{ item.sub_title }}</dd></template>
+        <template v-if="!editing">
+          <template v-if="item.final_title && item.final_title !== item.title"><dt>原标题</dt><dd>{{ item.title }}</dd></template>
+          <template v-if="item.title_japanese"><dt>日文标题</dt><dd>{{ item.title_japanese }}</dd></template>
+          <template v-if="item.sub_title"><dt>子标题</dt><dd>{{ item.sub_title }}</dd></template>
         </template>
         <dt>系列</dt>
         <dd>
           <template v-for="series in item.series" :key="series.id">
-            <SeriesMembership v-if="writable" :session="session" :gid="gid" :series="series" :special="form.is_special" />
+            <SeriesMembership v-if="editing" :session="session" :gid="gid" :series="series" :special="form.is_special" />
             <div v-else>
               {{ series.name }} <span v-if="series.label ?? series.chapter" class="text-slate-600">{{ item.is_special ? '' : 'Ch.' }}{{ series.label ?? series.chapter }}</span>
             </div>
           </template>
-          <label v-if="writable && item.series.length" class="mt-2 flex items-center gap-2">
+          <label v-if="editing && item.series.length" class="mt-2 flex items-center gap-2">
             <input v-model="form.is_special" type="checkbox" aria-label="标记为特典" class="accent-teal-700">
             标记为特典（SP）
           </label>
           <span v-if="!item.series.length">未加入系列</span>
         </dd>
-        <template v-if="!writable">
-        <dt>备注</dt><dd class="whitespace-pre-wrap">{{ item.notes || '暂无备注' }}</dd>
+        <template v-if="!editing">
+          <dt>备注</dt><dd class="whitespace-pre-wrap">{{ item.notes || '暂无备注' }}</dd>
         </template>
       </dl>
       <TagGroups :session="session" />
-      <TagEditor v-if="writable" :session="session" />
+      <TagEditor v-if="editing" :session="session" />
+      <OrganizeManga v-if="writable" :item="item" :saving="saving" />
       <dl class="metadata border-t border-slate-100 pt-4">
         <dt>源目录</dt>
         <dd class="select-text">{{ item.source_path || '未记录' }}</dd>
@@ -159,13 +159,25 @@ onMounted(load)
       </dl>
     </div>
     <footer v-if="item && writable" class="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-slate-100 px-3 py-2">
-      <span v-if="feedback || (dirty && !saving) || session.chapterDrafts.size" role="status"
+      <span v-if="feedback || (hasDraft && !saving)" role="status"
             class="mr-auto text-xs text-slate-600">{{ feedback }} {{ dirty && !saving ? '有未保存修改' : '' }}
         <span v-if="session.chapterDrafts.size" class="text-amber-800">章节编号待更新</span>
+        <span v-if="name" class="text-amber-800">标签尚未添加</span>
       </span>
       <FetchTagsButton :gids="[gid]" :disabled="saving" />
       <PackButton :item="item" :saving="saving" />
-      <button class="primary shrink-0" :disabled="!canSave || !dirty" @click="save()">{{ saving ? '保存中…' : '保存修改' }}</button>
+      <button v-if="!editing" class="primary shrink-0" @click="feedback = ''; editing = true">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+          <path d="M15 5l4 4M4 20l4.5-1L21 6.5a2.83 2.83 0 0 0-4-4L5 15z"/>
+        </svg>
+        编辑
+      </button>
+      <template v-else>
+        <button class="shrink-0 text-slate-600 hover:bg-slate-50" :disabled="saving"
+                :title="hasDraft ? '仅放弃未保存的修改，已更新的章节和标签来源会保留' : undefined"
+                @click="discard">{{ hasDraft ? '放弃修改' : '返回浏览' }}</button>
+        <button class="primary shrink-0" :disabled="!canSave || !dirty" @click="save()">{{ saving ? '保存中…' : '保存修改' }}</button>
+      </template>
     </footer>
   </aside>
 </template>
@@ -180,9 +192,13 @@ button.link, button.shortcut {
 }
 button.link:hover { background: var(--color-teal-50); }
 aside { container-type: inline-size; }
-@container (width < 390px) {
-  footer :deep(button) { padding-inline: 0.65rem; }
+@container (width < 445px) {
+  footer :deep(button) { padding-inline: 0.55rem; font-size: 0.8125rem; }
   footer > span { flex-basis: 100%; }
+}
+@container (width < 350px) {
+  footer { padding-inline: 0.5rem; gap: 0.25rem; }
+  footer :deep(button) { padding-inline: 0.375rem; }
 }
 .field {
   display: block;
