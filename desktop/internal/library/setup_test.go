@@ -140,6 +140,33 @@ func readBytes(t *testing.T, path string) []byte {
 	return data
 }
 
+func TestPreviewLegacyRequestDelay(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
+	s := desktop(t, root)
+	cfg := filepath.Join(root, "legacy.yaml")
+	for _, tc := range []struct {
+		value string
+		want  float64
+	}{
+		{"2.25", 2.25}, {"0", 0}, {"'0'", 0}, {"''", 1.5}, {"", 1.5},
+		{"'oops'", -1}, {"'NaN'", -1}, {"'Inf'", -1}, {"'-1'", -1},
+	} {
+		if err := os.WriteFile(cfg, []byte("exhentai:\n  delay: "+tc.value+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		setup, err := s.Preview(cfg)
+		if tc.want < 0 {
+			if err == nil {
+				t.Errorf("接受了无效请求延迟 %q", tc.value)
+			}
+		} else if err != nil || setup.Paths.Network.Delay != tc.want {
+			t.Errorf("旧版请求延迟 %q = %v, %v，期望 %v", tc.value, setup.Paths.Network.Delay, err, tc.want)
+		}
+	}
+}
+
 func TestImportLegacyYAMLFromVerifiedBackup(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("HOME", root)
@@ -159,7 +186,7 @@ func TestImportLegacyYAMLFromVerifiedBackup(t *testing.T) {
 exhentai:
   cookie: "fixture-cookie"
   proxy: "http://localhost:9000"
-  delay: 2.25
+  delay: '2.25'
 `
 	if err := os.WriteFile(cfg, []byte(yml), 0600); err != nil {
 		t.Fatal(err)

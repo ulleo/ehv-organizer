@@ -41,18 +41,8 @@ func natural(a, b string) int {
 	}
 }
 
-// Unicode Nd runs are one or more contiguous sets of ten digits.
 func decimal(digits string) string {
-	return strings.TrimLeft(strings.Map(func(r rune) rune {
-		if r <= '9' {
-			return r
-		}
-		start := r
-		for unicode.IsDigit(start - 1) {
-			start--
-		}
-		return '0' + (r-start)%10
-	}, digits), "0")
+	return strings.TrimLeft(cbz.ASCIIDigits(digits), "0")
 }
 
 func imageName(name string) bool {
