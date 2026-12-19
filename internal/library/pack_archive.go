@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"unicode"
@@ -45,14 +44,6 @@ func decimal(digits string) string {
 	return strings.TrimLeft(cbz.ASCIIDigits(digits), "0")
 }
 
-func imageName(name string) bool {
-	switch strings.ToLower(filepath.Ext(name)) {
-	case ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif", ".jxl", ".tif", ".tiff", ".heic", ".heif", ".apng":
-		return true
-	}
-	return false
-}
-
 func writeArchive(out io.Writer, book cbz.Book, prior archivePath, result *PackResult, requirePages bool, meter *archiveMeter) error {
 	z := zip.NewWriter(out)
 	xml, err := z.Create("ComicInfo.xml")
@@ -72,36 +63,15 @@ func writeArchive(out io.Writer, book cbz.Book, prior archivePath, result *PackR
 }
 
 func writePayload(z *zip.Writer, book cbz.Book, prior archivePath, result *PackResult, requirePages bool, meter *archiveMeter) error {
-	entries, err := os.ReadDir(book.SourcePath)
-	if err != nil && !os.IsNotExist(err) {
+	files, err := sourceFiles(book.SourcePath, result, meter)
+	if err != nil {
 		return err
 	}
-	slices.SortStableFunc(entries, func(a, b os.DirEntry) int { return natural(a.Name(), b.Name()) })
-	var files []string
-	for _, entry := range entries {
-		name := entry.Name()
-		switch {
-		case strings.HasPrefix(name, "."):
-			continue
-		case entry.IsDir():
-			result.Skipped = append(result.Skipped, "子目录跳过："+name+"/")
-		case strings.EqualFold(name, "ComicInfo.xml"):
-			result.Skipped = append(result.Skipped, "保留元数据文件跳过："+name)
-		case entry.Type().IsRegular():
-			files = append(files, name)
-			if meter != nil {
-				if info, err := entry.Info(); err == nil {
-					meter.size += info.Size()
-				}
-			}
-		}
-	}
-
 	// Sidecars alone must never displace the only copy of the pages.
-	if requirePages && !slices.ContainsFunc(files, imageName) {
+	if requirePages && !slices.ContainsFunc(files, cbz.ImageName) {
 		return errors.New("源目录没有图片，当前书库也未找到可确认归属的 CBZ，请核对原书库或完整副本。")
 	}
-	if prior.info != nil && !slices.ContainsFunc(files, imageName) {
+	if prior.info != nil && !slices.ContainsFunc(files, cbz.ImageName) {
 		f, previous, err := prior.openOwned(book.GID, prior.rel == book.PackedPath)
 		if err != nil {
 			return err
@@ -111,7 +81,7 @@ func writePayload(z *zip.Writer, book cbz.Book, prior archivePath, result *PackR
 			return rebuildArchive(z, previous, result, meter)
 		}
 		for _, entry := range previous.File {
-			if !entry.FileInfo().IsDir() && imageName(entry.Name) {
+			if !entry.FileInfo().IsDir() && cbz.ImageName(entry.Name) {
 				result.Skipped = append(result.Skipped, "源目录未找到图片，已沿用旧 CBZ 内容")
 				return rebuildArchive(z, previous, result, meter)
 			}
@@ -171,4 +141,33 @@ func rebuildArchive(z *zip.Writer, previous *zip.Reader, result *PackResult, met
 		}
 	}
 	return nil
+}
+
+func sourceFiles(path string, result *PackResult, meter *archiveMeter) ([]string, error) {
+	entries, err := os.ReadDir(path)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	slices.SortStableFunc(entries, func(a, b os.DirEntry) int { return natural(a.Name(), b.Name()) })
+	var files []string
+	for _, entry := range entries {
+		name := entry.Name()
+		switch {
+		case strings.HasPrefix(name, "."):
+			continue
+		case entry.IsDir():
+			result.Skipped = append(result.Skipped, "子目录跳过："+name+"/")
+		case strings.EqualFold(name, "ComicInfo.xml"):
+			result.Skipped = append(result.Skipped, "保留元数据文件跳过："+name)
+		case entry.Type().IsRegular():
+			files = append(files, name)
+			if meter != nil {
+				if info, err := entry.Info(); err == nil {
+					meter.size += info.Size()
+				}
+			}
+		}
+	}
+
+	return files, nil
 }
