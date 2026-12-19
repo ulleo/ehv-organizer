@@ -113,12 +113,15 @@ func checkCandidate(db sqliteReader, path archivePath) error {
 	if path.info == nil {
 		return nil
 	}
+	return checkReview(db, path.dest)
+}
+func checkReview(db sqliteReader, dest string) error {
 	var blocked bool
-	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM config WHERE key=?)", reviewKey(path.dest)).Scan(&blocked); err != nil {
+	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM config WHERE key=?)", reviewKey(dest)).Scan(&blocked); err != nil {
 		return err
 	}
 	if blocked {
-		return fmt.Errorf("CBZ 归属待核对，请检查后重新扫描目标书库：%s", path.rel)
+		return fmt.Errorf("CBZ 归属待核对，请检查后重新扫描目标书库：%s", dest)
 	}
 	return nil
 }

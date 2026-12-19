@@ -77,12 +77,33 @@ func registeredPayload(tx *sql.Tx, lib *cbz.Library, gid, path string) (string, 
 		return "", err
 	}
 	old := archivePath{path, dest, info}
-	f, z, err := old.openOwned(gid, false)
+	if err := checkCandidate(tx, old); err != nil {
+		return "", err
+	}
+	f, z, err := old.openArchive()
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
-	return cbz.PayloadFingerprint(z)
+	doc, _, err := readTargetDescription(z)
+	if err != nil {
+		return "", err
+	}
+	if doc.IDs[0] != gid {
+		return "", errUnknownArchive
+	}
+	digest, err := cbz.PayloadFingerprint(z)
+	if err != nil {
+		return "", err
+	}
+	prior, err := archivePayload(tx, gid)
+	if err != nil {
+		return "", err
+	}
+	if prior != "" && prior != digest {
+		return "", errPayloadChanged
+	}
+	return digest, nil
 }
 
 func reconnectSource(tx *sql.Tx, lib *cbz.Library, folder scanFolder, path string, result *tasks.Result) error {

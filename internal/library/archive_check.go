@@ -21,11 +21,11 @@ const (
 )
 
 type archiveReview struct {
-	payload         string
-	problem         error
-	verified        bool // every page passed CRC
-	stale, restored bool
-	newRoot         string
+	payload, destination string
+	problem              error
+	verified             bool // every page passed CRC
+	stale, restored      bool
+	newRoot              string
 }
 
 func reviewArchive(lib *cbz.Library, book cbz.Book, registeredRoot string, use archiveUse) archiveReview {
@@ -58,6 +58,12 @@ func reviewArchive(lib *cbz.Library, book cbz.Book, registeredRoot string, use a
 		return review
 	}
 	if review.verified && (scanning || use == switchLibrary) {
+		review.destination, review.problem = lib.Resolve(book.GID, book.PackedPath)
+		if review.problem != nil {
+			review.verified = false
+			review.stale = packed
+			return review
+		}
 		if registeredRoot != lib.Root() {
 			review.newRoot = lib.Root()
 		}
@@ -74,8 +80,11 @@ func (r *archiveReview) apply(tx *sql.Tx, gid string) error {
 		if err != nil {
 			return err
 		}
+		r.problem = checkReview(tx, r.destination)
 		if previous != "" && previous != r.payload {
 			r.problem = errPayloadChanged
+		}
+		if r.problem != nil {
 			r.stale = !r.restored
 			r.restored, r.verified = false, false
 			r.newRoot = ""
