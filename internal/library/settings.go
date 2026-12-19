@@ -84,7 +84,7 @@ func (s *Service) savedPaths() (Paths, error) {
 func (s *Service) saveProfile(path string, p Paths) error {
 	data, err := yaml.Marshal(profile{
 		Desktop: true, Paths: p, Sources: slices.Sorted(maps.Keys(s.sources)),
-		ResolvedRoots: true, Downloads: s.downloads,
+		ResolvedRoots: len(s.pendingRoots) == 0, Downloads: s.downloads,
 	})
 	if err != nil {
 		return err

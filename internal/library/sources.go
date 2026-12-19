@@ -13,6 +13,7 @@ import (
 // switching catalogs, removing its last record, or redirecting an alias.
 type sourceHistory struct {
 	downloads      []string
+	pendingRoots   []string
 	sources        map[string]struct{}
 	savedSources   int
 	savedDownloads int
@@ -66,6 +67,7 @@ func (h *sourceHistory) rememberConfig(p Paths) {
 }
 
 func (h *sourceHistory) restore(saved profile) {
+	h.pendingRoots = nil
 	h.savedSources = len(saved.Sources)
 	h.savedDownloads = len(saved.Downloads)
 	h.downloads = includeDownloads(h.downloads, saved.Downloads...)
@@ -92,9 +94,7 @@ func (h *sourceHistory) restoreMixedSources(saved profile) {
 		if _, child := h.sources[filepath.Dir(path)]; child || slices.Contains(h.downloads, path) {
 			continue
 		}
-		if info, err := os.Stat(path); err == nil && info.IsDir() {
-			candidates[path] = true
-		}
+		candidates[path] = true
 	}
 	for alias, physical := range aliases {
 		if _, child := h.sources[filepath.Dir(alias)]; child {
@@ -113,7 +113,15 @@ func (h *sourceHistory) restoreMixedSources(saved profile) {
 		}
 	}
 	for _, path := range saved.Sources {
-		if candidates[path] {
+		if !candidates[path] {
+			continue
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			// It may be an offline download root or an export file. Recheck
+			// on each write and keep the old profile eligible for migration.
+			h.pendingRoots = append(h.pendingRoots, path)
+		} else if info.IsDir() {
 			h.downloads = includeDownloads(h.downloads, path)
 		}
 	}
@@ -127,7 +135,7 @@ type sourceSnapshot struct {
 }
 
 func (h *sourceHistory) snapshot(p Paths) sourceSnapshot {
-	roots := safepath.NewDownloads(includeDownloads(slices.Clone(h.downloads), p.Download)...)
+	roots := safepath.NewDownloads(includeDownloads(slices.Clone(h.downloads), p.Download)...).WithPendingRoots(h.pendingRoots)
 	snapshot := sourceSnapshot{downloads: roots, other: []string{p.Export}}
 	for path := range h.sources {
 		if path != p.Export && !roots.Covers(path) {
