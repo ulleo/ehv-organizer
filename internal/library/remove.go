@@ -1,7 +1,6 @@
 package library
 
 import (
-	"archive/zip"
 	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
@@ -100,9 +99,17 @@ func inspectRemoval(tx *sql.Tx, p Paths, gid string) (*removalPlan, error) {
 	if _, _, err := readTargetDescription(z); err != nil {
 		return nil, err
 	}
+	prior, err := archivePayload(tx, gid)
+	if err != nil {
+		return nil, err
+	}
+	digest, payloadErr := cbz.PayloadFingerprint(z)
+	if prior != "" && prior != digest {
+		return nil, fmt.Errorf("无法确认登记包归属，请核对 %s。%w", path, errors.Join(errPayloadChanged, payloadErr))
+	}
 	r := Removal{GID: gid, Title: cmp.Or(d.FinalTitle, d.Title, "未命名"), Root: root, Path: path}
 	plan := &removalPlan{Removal: r, archive: a, source: d.SourcePath}
-	plan.sourceDigest, plan.Warning = removalRisk(tx, lib, d, z)
+	plan.sourceDigest, plan.Warning = removalRisk(tx, lib, d, digest, payloadErr)
 	hash := sha256.New()
 	if _, err := io.Copy(hash, f); err != nil {
 		return nil, err
@@ -113,7 +120,7 @@ func inspectRemoval(tx *sql.Tx, p Paths, gid string) (*removalPlan, error) {
 
 // A valid archive and a readable directory say nothing about whether all
 // pages, attachments and saved metadata can be recreated from this source.
-func removalRisk(tx *sql.Tx, lib *cbz.Library, d *Detail, z *zip.Reader) (string, string) {
+func removalRisk(tx *sql.Tx, lib *cbz.Library, d *Detail, packed string, payloadErr error) (string, string) {
 	if d.SourcePath == "" {
 		return "", "未登记原件位置。"
 	}
@@ -124,9 +131,8 @@ func removalRisk(tx *sql.Tx, lib *cbz.Library, d *Detail, z *zip.Reader) (string
 	if err != nil {
 		return "", fmt.Sprintf("无法核对原件（%v）。", err)
 	}
-	packed, err := cbz.PayloadFingerprint(z)
-	if err != nil {
-		return digest, fmt.Sprintf("无法核对包内内容（%v）。", err)
+	if payloadErr != nil {
+		return digest, fmt.Sprintf("无法核对包内内容（%v）。", payloadErr)
 	}
 	if packed != digest {
 		return digest, "原件与包内图片或附件的名称、顺序或内容不一致。"
@@ -158,19 +164,13 @@ func (s *Service) RemoveArchive(gid, confirmation string) (Removal, error) {
 		}
 		plan.Confirmation = confirmation
 		plan.Permanent = expected.Permanent
-		if plan.Removal != expected.Removal || plan.digest != expected.digest || plan.source != expected.source || plan.sourceDigest != expected.sourceDigest || !sameVersion(plan.archive.info, expected.archive.info) {
+		if plan.Removal != expected.Removal || plan.digest != expected.digest ||
+			plan.source != expected.source || plan.sourceDigest != expected.sourceDigest ||
+			plan.archive.rel != expected.archive.rel || !sameVersion(plan.archive.info, expected.archive.info) {
 			return errRemovalChanged
 		}
-		if err := registerArchive(tx, gid, ""); err != nil {
-			return err
-		}
-		update, err := tx.Exec(`UPDATE manga SET packed_path=NULL,status=CASE WHEN status='packed' THEN 'organized' ELSE status END,
-			updated_at=? WHERE gid=? AND packed_path=?`, timestamp(), gid, plan.archive.rel)
-		if err != nil {
-			return err
-		}
-		if n, _ := update.RowsAffected(); n != 1 {
-			return errRemovalChanged
+		if err := plan.release(tx); err != nil {
+			return fmt.Errorf("未能解除登记，文件仍在 %s。%w", plan.Path, err)
 		}
 		recycle := s.trash
 		if recycle == nil {
@@ -194,4 +194,28 @@ func (s *Service) RemoveArchive(gid, confirmation string) (Removal, error) {
 		return nil
 	})
 	return result, err
+}
+
+// Check the final state before touching the file. A database trigger can
+// silently ignore a write, even if the other statement succeeded.
+func (plan *removalPlan) release(tx *sql.Tx) error {
+	if err := registerArchive(tx, plan.GID, ""); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE manga SET packed_path=NULL,
+		status=CASE WHEN status='packed' THEN 'organized' ELSE status END,
+		updated_at=? WHERE gid=? AND packed_path=?`, timestamp(), plan.GID, plan.archive.rel); err != nil {
+		return err
+	}
+	var released bool
+	err := tx.QueryRow(`SELECT packed_path IS NULL AND status<>'packed' AND
+		NOT EXISTS(SELECT 1 FROM config WHERE key IN (?,?))
+		FROM manga WHERE gid=?`, initialArchiveRoot+":"+plan.GID, payloadKey+plan.GID, plan.GID).Scan(&released)
+	if err != nil {
+		return err
+	}
+	if !released {
+		return errRemovalChanged
+	}
+	return nil
 }
