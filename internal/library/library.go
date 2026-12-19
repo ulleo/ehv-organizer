@@ -36,6 +36,8 @@ type Manga struct {
 }
 
 type Service struct {
+	removal *removalPlan
+	trash   func(string) (string, error)
 	sourceHistory
 	activity     *activityLog
 	restoredTask string

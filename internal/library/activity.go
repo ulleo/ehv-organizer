@@ -39,7 +39,7 @@ var actions = strings.Fields(`
 	Series UpdateSeries RemoveSeriesMember DeleteSeries ReorderSeries DetectSeries
 	ApplyDetectedSeries Resume Settings SyncTags Configure.create Configure.import
 	Configure.open Configure.save Preview Select Reveal RevealLogs RevealPacked
-	TreeFilter TreeView ListView WindowError UnhandledRejection
+	PrepareRemoval RemoveArchive TreeFilter TreeView ListView WindowError UnhandledRejection
 `)
 var outcomes = strings.Fields("ok cancelled error busy permission not_found conflict invalid network database disk_full partial")
 
