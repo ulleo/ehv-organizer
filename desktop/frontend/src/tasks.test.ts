@@ -29,7 +29,7 @@ function push(data: unknown) {
 
 const manga = {
   gid: 'ehv:1', status: 'pending', title: '按目录建档', final_title: '', has_token: false,
-  category: '', language: '', updated_at: '2026-01-01', tags: [], notes: '', series: [],
+  category: '', language: '', updated_at: '2026-01-01', tags: [], notes: '', series: [], is_special: false,
 }
 const page = {
   name: '工作库.db', writable: true, total: 1, page: 1, page_size: 20, items: [manga],
@@ -48,6 +48,13 @@ async function click(app: VueWrapper, label: string) {
   await button(app, label).trigger('click')
   await flushPromises()
 }
+
+async function expectEditPaused(app: VueWrapper) {
+  expect(button(app, '编辑').element.matches(':disabled')).toBe(true)
+  await click(app, '编辑')
+  expect(app.find('aside textarea').exists()).toBe(false)
+}
+
 afterEach(() => { listeners.clear(); vi.resetAllMocks(); vi.useRealTimers() })
 
 it('只剩一项的打包在收到首份写入统计前显示准备状态', async () => {
@@ -173,8 +180,8 @@ it('深度校验需单独确认，校验中可浏览，结果区分扫描和待�
   expect(bar.text()).toContain('1 / 3')
   await click(app, manga.title)
   expect(app.get('aside h2').text()).toBe(manga.title)
-  await click(app, '编辑')
-  for (const label of ['离线扫描', '深度校验', '保存修改', '只读打开']) {
+  await expectEditPaused(app)
+  for (const label of ['离线扫描', '深度校验', '只读打开']) {
     expect(button(app, label).element.matches(':disabled'), label).toBe(true)
   }
   push({ ...deep, status: 'completed', result: {
@@ -183,6 +190,7 @@ it('深度校验需单独确认，校验中可浏览，结果区分扫描和待�
   await flushPromises()
   expect(bar.text()).toContain('深度校验完成 · CBZ 校验通过 2 本 · 扫描 0 本')
   expect(bar.text()).toContain('待重打 1')
+  expect(button(app, '编辑').element.matches(':disabled')).toBe(false)
   expect(bar.get('details').text()).toContain('ehv:1 图片损坏')
   await click(app, '离线扫描')
   expect(api.startScan).toHaveBeenCalledTimes(1)
@@ -212,12 +220,14 @@ it('重开后等待任务进度时可浏览，确认没有运行中任务后恢�
   const app = mount(App)
   await flushPromises()
   await click(app, manga.title)
+  await expectEditPaused(app)
   for (const label of ['打包入库', '离线扫描', '深度校验', '只读打开', '设置']) {
     expect(button(app, label).element.matches(':disabled'), label).toBe(true)
   }
   finish({ task_id: '' })
   await flushPromises()
   expect(button(app, '打包入库').element.matches(':disabled')).toBe(false)
+  expect(button(app, '编辑').element.matches(':disabled')).toBe(false)
   app.unmount()
 })
 
@@ -328,7 +338,7 @@ it.each([true, false])('单本打包中搜索并查看另一本，保持禁写�
   const first = { ...manga, target_folder: '作者' }
   const second = { ...first, gid: 'ehv:2', title: '第二本' }
   let finish!: () => void
-  api.resume.mockResolvedValue(page)
+  api.resume.mockResolvedValue({ ...page, items: [first, second], total: 2 })
   api.taskProgress.mockResolvedValue({ task_id: '' })
   api.getDetail.mockImplementation(async gid => gid === first.gid ? first : second)
   api.searchManga.mockImplementation(async (_, title) => title ? { ...page, items: [second] } : page)
@@ -339,15 +349,18 @@ it.each([true, false])('单本打包中搜索并查看另一本，保持禁写�
   }))
   const app = mount(App)
   await flushPromises()
+  await click(app, second.title)
+  await click(app, '编辑')
+  await app.get('[aria-label="备注"]').setValue('第二本草稿')
   await click(app, first.title)
   await click(app, '打包入库')
   expect(app.get('aside').text()).toContain('打包中')
+  await expectEditPaused(app)
   await app.get('[aria-label="搜索标题"]').setValue('第二')
   await app.get('form[role=search]').trigger('submit')
   await flushPromises()
   await click(app, second.title)
-  await click(app, '编辑')
-  await app.get('[aria-label="备注"]').setValue('第二本草稿')
+  expect(app.get<HTMLTextAreaElement>('[aria-label="备注"]').element.value).toBe('第二本草稿')
   for (const label of ['打包入库', '保存修改', '离线扫描', '深度校验', '全库打包', '设置', '只读打开']) {
     expect(button(app, label).element.matches(':disabled'), label).toBe(true)
   }
@@ -369,6 +382,7 @@ it.each([true, false])('单本打包中搜索并查看另一本，保持禁写�
   await click(app, first.title)
   expect(app.get('aside').text()).toContain(feedback)
   expect(button(app, '打包入库').element.matches(':disabled')).toBe(false)
+  expect(button(app, '编辑').element.matches(':disabled')).toBe(false)
   app.unmount()
 })
 
@@ -398,11 +412,13 @@ it('打包期间可浏览筛选目录、系列和成员，禁止新增系列、�
   expect(app.get('[data-gid]').attributes('draggable')).toBe('false')
   await click(app, '查看')
   expect(app.get('aside h2').text()).toBe(manga.title)
+  await expectEditPaused(app)
   push({ task_id: 'P', phase: 'packing', status: 'failed', message: '打包失败' })
   await flushPromises()
   expect(app.text()).not.toContain('打包失败')
   expect(api.loadTree).toHaveBeenCalledTimes(2)
   expect(app.get('[data-gid]').attributes('draggable')).toBe('true')
+  expect(button(app, '编辑').element.matches(':disabled')).toBe(false)
   expect(app.get<HTMLInputElement>('[aria-label="搜索目录树"]').element.value).toBe('春')
   app.unmount()
 })
@@ -507,6 +523,35 @@ it('拒绝启动与任务过期后都能再次扫描，迟到的旧结果不覆�
   await flushPromises()
   expect(app.text()).toContain('导出库损坏')
   expect(app.text()).not.toContain('一条扫描提示')
+  app.unmount()
+})
+
+it('全库打包从点击开始到结束都不能进入编辑，其他作品仍可浏览', async () => {
+  const second = { ...manga, gid: 'ehv:2', title: '第二本' }
+  const books = { ...page, items: [manga, second], total: 2 }
+  api.resume.mockResolvedValue(books)
+  api.searchManga.mockResolvedValue(books)
+  api.getDetail.mockImplementation(async gid => gid === second.gid ? second : manga)
+  let started!: (id: string) => void
+  api.startPackAll.mockReturnValue(new Promise(resolve => { started = resolve }))
+  api.taskProgress.mockResolvedValueOnce({ task_id: '' })
+    .mockResolvedValueOnce({ task_id: 'P', phase: 'packing', status: 'running' })
+  api.taskSeen.mockResolvedValue(false)
+  const app = mount(App)
+  await flushPromises()
+  await click(app, manga.title)
+  await click(app, '全库打包')
+  await click(app, '开始打包')
+  await expectEditPaused(app)
+  started('P')
+  await flushPromises()
+  await click(app, second.title)
+  expect(app.get('aside h2').text()).toBe(second.title)
+  await expectEditPaused(app)
+  push({ task_id: 'P', phase: 'packing', status: 'completed' })
+  await flushPromises()
+  await click(app, '编辑')
+  expect(app.find('aside textarea').exists()).toBe(true)
   app.unmount()
 })
 
