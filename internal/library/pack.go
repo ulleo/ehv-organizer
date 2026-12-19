@@ -117,10 +117,11 @@ func recheckPack(db *packSession, p Paths, gid string) error {
 	if err != nil {
 		return err
 	}
-	if lib.Verify(book) == nil {
+	review := reviewArchive(lib, book, "", failedPacking)
+	if !review.stale {
 		return nil
 	}
-	if _, err := tx.Exec("UPDATE manga SET status='organized',updated_at=strftime('%Y-%m-%d %H:%M:%f000','now') WHERE gid=?", gid); err != nil {
+	if err := review.apply(tx, gid); err != nil {
 		return err
 	}
 	return tx.Commit()
