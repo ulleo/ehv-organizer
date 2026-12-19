@@ -388,3 +388,64 @@ func TestTargetScanRollsBackFailedCommitAndRetainsNoPartialSeries(t *testing.T) 
 		t.Fatal(got)
 	}
 }
+
+func TestTargetScanCannotProveAMoveWithUncoveredSourceGroup(t *testing.T) {
+	s, p := packSetup(t)
+	if _, err := s.Pack("ehv:42"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(p.Kavita, "Artist"), filepath.Join(p.Kavita, "Team")); err != nil {
+		t.Fatal(err)
+	}
+	hidden := filepath.Join(p.Kavita, "Artist")
+	empty := filepath.Join(p.Kavita, "empty")
+	if err := os.Mkdir(empty, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(empty, hidden); err != nil {
+		t.Skip(err)
+	}
+	got := targetScan(t, s)
+	d, err := s.Detail("ehv:42")
+	if err != nil || got.Moved != 0 || got.Unverified == 0 || got.Missing != 0 || d.PackedPath != ordinary || d.Status != "packed" {
+		t.Fatal(got, d, err)
+	}
+}
+
+func TestTargetScanOnlyXMLChangesKeepTheRegisteredCopyUsable(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, ordinary)
+	writeLegacy(t, path, oldEntry{"ComicInfo.xml", currentXML, zip.Store}, oldEntry{"1.jpg", "page", zip.Store})
+	s := emptyTargetLibrary(t, root)
+	if got := targetScan(t, s); got.New != 1 {
+		t.Fatal(got)
+	}
+	modified := strings.ReplaceAll(currentXML, "Updated notes", "外部改动")
+	writeLegacy(t, path, oldEntry{"ComicInfo.xml", modified, zip.Store}, oldEntry{"1.jpg", "page", zip.Store})
+	if got := targetScan(t, s); got.Review != 1 || got.Verified != 0 || got.StalePacked != 1 {
+		t.Fatal(got)
+	}
+	if d, err := s.Detail("ehv:42"); err != nil || d.Notes != "Updated notes" || d.PackedPath != ordinary || d.Status != "organized" {
+		t.Fatal(d, err)
+	}
+	if r, err := s.Pack("ehv:42"); err != nil || !r.Rebuild || r.Path != ordinary {
+		t.Fatal(r, err)
+	}
+	if got := targetScan(t, s); got.Verified != 1 || got.New != 0 {
+		t.Fatal(got)
+	}
+}
+
+func TestTargetScanRequiresWritableLibraryAndAConfiguredTarget(t *testing.T) {
+	s := emptyTargetLibrary(t, "")
+	if id, err := s.StartTargetScan(); err == nil || id != "" || !strings.Contains(err.Error(), "目标书库") {
+		t.Fatal(id, err)
+	}
+	readonly := library.New(func() (string, error) { return s.Settings().Database, nil })
+	if page, err := readonly.Open(); err != nil || page.Writable {
+		t.Fatal(page, err)
+	}
+	if id, err := readonly.StartTargetScan(); err == nil || id != "" || !strings.Contains(err.Error(), "可写") {
+		t.Fatal(id, err)
+	}
+}

@@ -168,13 +168,15 @@ func checkPausedTask(s *Service, id, phase string, other Setup) error {
 	_, pack := s.Pack("ehv:2")
 	_, scan := s.StartScan()
 	_, deep := s.StartDeepScan()
+	_, target := s.StartTargetScan()
+	confirm := s.ConfirmSource(tasks.SourceCandidate{})
 	_, configure := s.Configure(other)
 	_, open := s.Open()
 	resumed, err := s.Resume()
 	if err != nil || resumed == nil || !resumed.Writable || resumed.Stats != page.Stats {
 		return fmt.Errorf("重新打开窗口未恢复运行中的工作库 %+v %v", resumed, err)
 	}
-	for action, err := range map[string]error{"save": save, "pack": pack, "scan": scan, "deep scan": deep, "configure": configure, "open": open} {
+	for action, err := range map[string]error{"save": save, "pack": pack, "scan": scan, "deep scan": deep, "target scan": target, "confirm source": confirm, "configure": configure, "open": open} {
 		if !errors.Is(err, errRunning) {
 			return fmt.Errorf("任务期间未拒绝 %s %v", action, err)
 		}
