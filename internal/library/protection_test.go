@@ -424,7 +424,7 @@ func TestOldProfileProtectsNewLinksUnderHistoricalDownloads(t *testing.T) {
 }
 
 func TestResumeDoesNotTreatIndividualGalleriesAsDownloadRoots(t *testing.T) {
-	for _, mode := range []string{"import", "link", "old-profile-import", "old-profile-link"} {
+	for _, mode := range []string{"import", "link", "old-profile-import", "old-profile-link", "old-profile-parent-link", "old-profile-parent-import"} {
 		t.Run(mode, func(t *testing.T) {
 			root, download := t.TempDir(), t.TempDir()
 			gallery := filepath.Join(root, "gone", "1")
@@ -436,6 +436,12 @@ func TestResumeDoesNotTreatIndividualGalleriesAsDownloadRoots(t *testing.T) {
 			}
 			p := library.Paths{Database: filepath.Join(root, "work.db"), Download: download}
 			history := gallery
+			if strings.HasPrefix(mode, "old-profile-parent-") {
+				// A saved path can itself have an aliased ancestor (e.g. /var on macOS).
+				alias := filepath.Join(root, "alias")
+				galleryLink(t, filepath.Dir(gallery), alias)
+				history = filepath.Join(alias, filepath.Base(gallery))
+			}
 			if strings.HasSuffix(mode, "import") {
 				s := desktop(t, root)
 				if _, err := s.Configure(library.Setup{Mode: "import", LegacyDatabase: makeLegacy(t, root, ""), Paths: p}); err != nil {
@@ -582,29 +588,45 @@ func TestPackDoesNotCleanDirectoryMovedIntoDownload(t *testing.T) {
 			old := priorCBZ(t, p.Kavita, ordinary, "ehv:42")
 			editPack(t, s, "UPDATE manga SET packed_path=?", ordinary)
 			from, to := filepath.Join(p.Kavita, "Artist"), filepath.Join(p.Download, "1-new")
-			move := func() {
-				if err := os.Rename(from, to); err != nil {
-					t.Skipf("系统禁止移动已打开的目录：%v", err)
+			var moveErr error
+			move := func() error {
+				moveErr = os.Rename(from, to)
+				if moveErr != nil {
+					return moveErr
 				}
-				if err := os.Mkdir(from, 0700); err != nil {
-					t.Fatal(err)
-				}
+				return os.Mkdir(from, 0700)
 			}
 			disk := library.PackStorage{}
 			if stage == "sync" {
 				disk.Sync = func(f *os.File) error {
-					move()
+					if err := move(); err != nil {
+						return err
+					}
 					return f.Sync()
 				}
 			} else {
 				disk.Commit = func(tx *sql.Tx) error {
-					move()
+					if err := move(); err != nil {
+						return err
+					}
 					return errors.New("模拟提交失败")
 				}
 			}
 			_, err := packWith(t, s, disk)
 			if err == nil {
 				t.Fatal("目录已被移进下载源仍报告成功")
+			}
+			// Windows may refuse to move an open directory. Let the write
+			// unwind before checking that it left only the original archive.
+			if moveErr != nil {
+				if runtime.GOOS != "windows" || !errors.Is(err, moveErr) {
+					t.Fatal(err)
+				}
+				files, readErr := os.ReadDir(from)
+				if readErr != nil || len(files) != 1 || string(readBytes(t, filepath.Join(p.Kavita, ordinary))) != string(old) {
+					t.Fatalf("系统拒绝移动目录后未恢复原包：%v %v", files, readErr)
+				}
+				return
 			}
 			tmp := retainedPackFile(t, to, ".tmp", err)
 			if stage == "rollback" {
