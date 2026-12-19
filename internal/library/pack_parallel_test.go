@@ -71,7 +71,11 @@ func TestBatchReplansWhenTriggerClaimsLaterName(t *testing.T) {
  VALUES('ehv:4','Other','','Artist/Book3.cbz','organized',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP); END;`); err != nil {
 			return err
 		}
-		r, err := packBatch(pool, p, func(int, int, string) {}, []string{"ehv:1", "ehv:2", "ehv:3"})
+		var metrics packMetrics
+		r, err := (packStorage{}).runBatch(pool, p, func(int, int, string) {}, []string{"ehv:1", "ehv:2", "ehv:3"}, false, func(m packMetrics) { metrics = m })
+		if metrics.Prefetched != 2 || metrics.Replanned != 1 {
+			return fmt.Errorf("只应重排被占名的第三本，实际为 %+v", metrics)
+		}
 		if err != nil || r.Success != 3 || len(r.Warnings) != 0 {
 			return fmt.Errorf("重新选择名称失败 %+v %v", r, err)
 		}
