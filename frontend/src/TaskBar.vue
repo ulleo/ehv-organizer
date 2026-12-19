@@ -14,8 +14,8 @@ const scanLabel = computed(() => {
 </script>
 
 <template>
-  <section v-if="progress || error" aria-label="后台任务" class="flex shrink-0 items-start gap-3 border-b border-slate-200 bg-white px-7 py-2 text-sm">
-    <div class="min-w-0 flex-1">
+  <section v-if="progress || error" aria-label="后台任务" class="flex shrink-0 items-start gap-3 border-b border-slate-200 bg-white px-(--gutter) py-2 text-[13px]">
+    <div class="max-h-[min(25vh,11rem)] min-w-0 flex-1 overflow-auto wrap-anywhere">
       <p v-if="error" role="alert" class="text-rose-800">{{ error }}</p>
       <PackProgressBar v-if="progress?.status === 'running' && progress.packing"
                        :pack="progress.packing" :total="progress.total" />
@@ -30,7 +30,7 @@ const scanLabel = computed(() => {
       <p v-else-if="progress?.status === 'failed'" role="alert" class="text-rose-800">
         <template v-if="scanLabel">{{ scanLabel }}失败 · </template>{{ progress.message }}
       </p>
-      <div v-else-if="progress?.result" role="status" class="max-h-44 overflow-auto">
+      <div v-else-if="progress?.result" role="status">
         <p v-if="progress.phase === 'packing'" :class="progress.result.failed ? 'text-rose-800' : 'text-teal-800'">
           打包 {{ progress.result.total }} 本 · 成功 {{ progress.result.success }} · 未变化跳过 {{ progress.result.skipped }} · 失败 {{ progress.result.failed }}
         </p>
@@ -70,6 +70,6 @@ const scanLabel = computed(() => {
         </details>
       </div>
     </div>
-    <button v-if="!running" class="text-slate-600" @click="progress = undefined; error = ''">关闭提示</button>
+    <button v-if="!running" class="shrink-0 text-slate-600 hover:bg-slate-100" @click="progress = undefined; error = ''">关闭提示</button>
   </section>
 </template>

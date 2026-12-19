@@ -53,7 +53,7 @@ async function submit() {
 </script>
 
 <template>
-  <fieldset :disabled="busy || !canWrite" class="my-3 flex min-w-0 flex-wrap items-center gap-2">
+  <fieldset :disabled="busy || !canWrite" class="flex min-w-0 flex-wrap items-center gap-2" :class="{ 'w-full': mode }">
     <template v-if="!mode">
       <button class="secondary" @click="reset(); mode = 'create'">新建系列</button>
       <button class="secondary" :disabled="!gids.length" @click="choose">加入系列</button>

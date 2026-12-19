@@ -6,7 +6,7 @@ import App from './App.vue'
 const api = vi.hoisted(() => ({
   resume: vi.fn(), getDetail: vi.fn(), searchManga: vi.fn(), loadTree: vi.fn(),
   organize: vi.fn(), moveToTag: vi.fn(), moveToFolder: vi.fn(),
-  startOrganize: vi.fn(), taskProgress: vi.fn(), taskSeen: vi.fn(),
+  startOrganize: vi.fn(), startFetchTags: vi.fn(), startBatchPack: vi.fn(), taskProgress: vi.fn(), taskSeen: vi.fn(),
 }))
 vi.mock('./settings', () => api)
 vi.mock('./library', () => api)
@@ -161,6 +161,31 @@ test.each([false, true])('筛选不缩小目录整理范围，完成后刷新目
   expect(tree.get('button[title="作者"]').isVisible()).toBe(true)
   await click(view, '漫画列表')
   expect(view.get('[aria-label="仪表盘"]').text()).toMatch(/已整理\s*1/)
+  view.unmount()
+})
+
+test.each([
+  ['刷新目录标签', api.startFetchTags],
+  ['打包整个目录', api.startBatchPack],
+] as const)('%s 提示并处理整个目录，不受筛选和勾选影响', async (label, start) => {
+  const view = await open(() => book)
+  api.loadTree.mockResolvedValue([{ name: '作者', children: [
+    { gid: 'ehv:1', name: '夏', status: 'organized' },
+    { gid: 'ehv:2', name: '冬', status: 'organized' },
+  ] }])
+  await click(view, '目录树')
+  await view.get('[aria-label="搜索目录树"]').setValue('夏')
+  await click(view, '作者')
+  await view.get('[aria-label="选择夏"]').setValue(true)
+  const actions = view.get('[aria-describedby="directory-scope"]')
+  expect(actions.text()).toContain('不受目录树筛选和下方勾选影响')
+  expect(actions.text()).toContain(label)
+  expect(actions.text()).not.toContain('整理所选')
+  expect(view.text()).toContain('整理所选')
+  start.mockResolvedValue('任务')
+  api.taskProgress.mockResolvedValue({ task_id: '任务', status: 'running' })
+  await click(view, label)
+  expect(start).toHaveBeenCalledWith(['ehv:1', 'ehv:2'])
   view.unmount()
 })
 

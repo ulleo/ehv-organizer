@@ -156,8 +156,10 @@ test.each([false, true])('详情分组展示作者、社团、Cosplayer、语言
   }
 })
 
-test('空标签组不从目录名或作品语言推断，增删作者立刻反映在草稿里', async () => {
-  const view = await openEditor()
+test('浏览时隐藏空标签组，编辑时不从目录名或作品语言推断，增删作者立刻反映在草稿里', async () => {
+  const view = await open()
+  expect(view.get('aside').text()).not.toMatch(/未设置|暂无其他标签/)
+  await click(view, '编辑')
   for (const group of ['作者', '社团', 'Cosplayer', '语言标签']) {
     expect(view.get('[aria-label="' + group + '"]').text()).toContain('未设置')
   }

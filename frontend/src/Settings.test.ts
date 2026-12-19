@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, expect, it, vi } from 'vitest'
 import Settings from './Settings.vue'
+import './test/dialog'
 
 const { saved, syncTags, reveal, revealLogs, currentPaths, currentNetwork } = vi.hoisted(() => ({
   saved: vi.fn(), syncTags: vi.fn(), reveal: vi.fn(), revealLogs: vi.fn(), currentPaths: vi.fn(), currentNetwork: vi.fn(),

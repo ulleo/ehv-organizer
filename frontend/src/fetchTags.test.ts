@@ -35,7 +35,7 @@ async function open() {
   api.taskSeen.mockResolvedValue(true)
   api.taskProgress.mockResolvedValueOnce({ task_id: '' }).mockResolvedValue(completed)
   api.startFetchTags.mockResolvedValue('tags')
-  const app = mount(App)
+  const app = mount(App, { attachTo: document.body })
   await flushPromises()
   return app
 }
@@ -58,7 +58,11 @@ it('顶栏只补全无标签漫画，按当前任务呈现进度和结果，完�
   await app.get('input[aria-label="命名空间"]').setValue('artist')
   await app.get('input[aria-label="标签名称"]').setValue('本地草稿')
   await app.get('aside form').trigger('submit')
+  await click(app, '更多工具')
+  const fetch = app.get('#library-tools').findAll('button').find(b => b.text().includes('补全标签'))!
+  expect(fetch.isVisible()).toBe(true)
   await click(app, '补全标签')
+  expect(app.get('#library-tools').isVisible()).toBe(false)
   expect(api.startFetchTags).toHaveBeenCalledWith(null)
   expect(app.text()).toContain('正在拉取标签 ehv:1')
   await app.get('textarea[aria-label="备注"]').setValue('拉取中编辑')

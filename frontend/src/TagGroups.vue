@@ -7,13 +7,16 @@ import TagEditor from './TagEditor.vue'
 const props = defineProps<{ session: Editor; primary?: boolean }>()
 defineEmits<{ searchTag: [tag: Tag] }>()
 const { editing, tags, canSave, save, editTag } = props.session
-const groups = computed(() => props.primary
-  ? Object.entries(tagHeadings).map(([ns, label]) => ({ ns, label, items: tags.value.filter(t => t.namespace === ns) }))
-  : [{ ns: '', label: '其他标签', items: tags.value.filter(t => !Object.hasOwn(tagHeadings, t.namespace)) }])
+const groups = computed(() => {
+  const all = props.primary
+    ? Object.entries(tagHeadings).map(([ns, label]) => ({ ns, label, items: tags.value.filter(t => t.namespace === ns) }))
+    : [{ ns: '', label: '其他标签', items: tags.value.filter(t => !Object.hasOwn(tagHeadings, t.namespace)) }]
+  return all.filter(group => editing.value || group.items.length)
+})
 </script>
 
 <template>
-  <dl class="mt-3 text-xs leading-5" :class="primary ? 'grid grid-cols-[4rem_minmax(0,1fr)] gap-1.5' : 'space-y-1.5'">
+  <dl v-if="groups.length" class="mt-3 text-xs leading-5" :class="primary ? 'grid grid-cols-[4rem_minmax(0,1fr)] gap-x-2 gap-y-1.5' : 'space-y-1.5'">
     <template v-for="{ ns, label, items } in groups" :key="label">
       <dt class="pt-0.5 text-slate-500">{{ label }}</dt>
       <dd :aria-label="label" class="flex min-w-0 flex-wrap items-center gap-1.5">
