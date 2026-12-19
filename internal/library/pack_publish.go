@@ -23,8 +23,28 @@ type publication struct {
 // A failed publication may leave us holding a directory that has since
 // become a source. File identity alone no longer permits unlink or restore.
 func (pub *publication) checkCleanup(p Paths) error {
-	_, err := p.protectedSources().check(pub.targetRoot)
-	return err
+	if _, err := p.protectedSources().check(pub.targetRoot); err != nil {
+		return err
+	}
+	parent := filepath.Dir(pub.target.dest)
+	if sameDirectory(pub.dir, parent) {
+		return nil
+	}
+	// A renamed folder may still be a physical sibling in this library.
+	// Never follow an alias or search outside the original parent directory.
+	if parent != pub.targetRoot {
+		base := filepath.Dir(parent)
+		entries, err := os.ReadDir(base)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if entry.IsDir() && sameDirectory(pub.dir, filepath.Join(base, entry.Name())) {
+				return nil
+			}
+		}
+	}
+	return errors.New("无法确认原目录仍在书库中")
 }
 
 func (pub *publication) matches(name string, expected os.FileInfo) bool {

@@ -263,17 +263,22 @@ func (j *packJob) syncTemp() {
 	j.prepared = prepared
 }
 
-func (j *packJob) close(p Paths) error {
-	defer j.dir.Close()
-	if j.prepared != nil {
-		if err := j.checkCleanup(p); err != nil {
-			return fmt.Errorf("保留临时文件 %s：%w", j.tmp, err)
-		}
-		if err := removeVerified(j.dir, j.tmp, j.prepared); err != nil {
-			return fmt.Errorf("临时文件清理失败：%s（%v）", j.tmp, err)
-		}
+func (j *packJob) removeTemp() error {
+	if err := removeVerified(j.dir, j.tmp, j.prepared); err != nil {
+		return fmt.Errorf("临时文件清理失败：%s（%v）", j.tmp, err)
 	}
 	return nil
+}
+
+func (j *packJob) close(p Paths) error {
+	defer j.dir.Close()
+	if j.prepared == nil {
+		return nil
+	}
+	if err := j.checkCleanup(p); err != nil {
+		return fmt.Errorf("保留临时文件 %s：%w", j.tmp, err)
+	}
+	return j.removeTemp()
 }
 
 func (j *packJob) finish(db *packSession, p Paths) (result *PackResult, err error) {
@@ -284,12 +289,10 @@ func (j *packJob) finish(db *packSession, p Paths) (result *PackResult, err erro
 		defer func() { j.publishTime = time.Since(started) }()
 	}
 	defer func() {
-		if issue := j.close(p); issue != nil {
-			if err != nil {
-				err = fmt.Errorf("%w；%s", err, issue)
-			} else {
-				result.Skipped = append(result.Skipped, issue.Error())
-			}
+		if err == nil {
+			j.dir.Close()
+		} else if issue := j.close(p); issue != nil {
+			err = fmt.Errorf("%w；%s", err, issue)
 		}
 	}()
 	if err != nil {
@@ -339,6 +342,11 @@ func (j *packJob) finish(db *packSession, p Paths) (result *PackResult, err erro
 	}
 	if currentPath, checkErr := lib.Resolve(gid, rel); checkErr != nil || currentPath != dest || !pub.intact() {
 		return nil, pub.recover(db, p, book, fmt.Errorf("提交期间目标文件已变化"), true)
+	}
+	// Clean both links in the directory just checked, before doing any
+	// other work. Failed or discarded jobs revalidate separately in close.
+	if err := j.removeTemp(); err != nil {
+		result.Skipped = append(result.Skipped, err.Error())
 	}
 	if pub.backup != "" {
 		if err := removeVerified(dir, pub.backup, target.info); err != nil {
