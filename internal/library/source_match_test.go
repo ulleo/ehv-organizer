@@ -48,3 +48,37 @@ func TestSourceMustMatchEveryArchiveEntryBeforeReconnecting(t *testing.T) {
 		})
 	}
 }
+
+func TestConfirmSourceRequiresTheScannedCandidateAndPreservesEdits(t *testing.T) {
+	s, p := packSetup(t)
+	writeLegacy(t, filepath.Join(p.Kavita, ordinary), oldEntry{"ComicInfo.xml", currentXML, zip.Deflate}, oldEntry{"1.jpg", "other", zip.Store})
+	editPack(t, s, "UPDATE manga SET source_path='',packed_path=?,notes='我的备注'", ordinary)
+	done := scan(t, s)
+	if done.Result == nil || len(done.Result.SourceCandidates) != 1 {
+		t.Fatal(done, done.Result)
+	}
+	candidate := done.Result.SourceCandidates[0]
+	if candidate.GID != "ehv:42" || candidate.SourcePath != filepath.Join(p.Download, "42-Book") || candidate.Fingerprint == "" || candidate.Reason == "" {
+		t.Fatal(candidate)
+	}
+	fake := candidate
+	fake.SourcePath = t.TempDir()
+	if err := s.ConfirmSource(fake); err == nil {
+		t.Fatal("不应接受任意路径")
+	}
+	if r, err := s.Pack(candidate.GID); err != nil || !r.Rebuild || r.Pages != 1 {
+		t.Fatal(r, err)
+	}
+	if err := s.ConfirmSource(candidate); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ConfirmSource(candidate); err == nil {
+		t.Fatal("不应重复接回")
+	}
+	if d, err := s.Detail(candidate.GID); err != nil || d.SourcePath != candidate.SourcePath || d.Notes != "我的备注" {
+		t.Fatal(d, err)
+	}
+	if r, err := s.Pack(candidate.GID); err != nil || r.Rebuild || r.Pages != 3 {
+		t.Fatal(r, err)
+	}
+}

@@ -8,21 +8,29 @@ import (
 	"sync"
 )
 
+type SourceCandidate struct {
+	GID         string `json:"gid"`
+	SourcePath  string `json:"source_path"`
+	Fingerprint string `json:"fingerprint"`
+	Reason      string `json:"reason"`
+}
+
 type Result struct {
-	Fetched         int      `json:"fetched"`
-	Skipped         int      `json:"skipped"`
-	Total           int      `json:"total"`
-	Success         int      `json:"success"`
-	Failed          int      `json:"failed"`
-	New             int      `json:"new"`
-	Updated         int      `json:"updated"`
-	Removed         int      `json:"removed"`
-	StalePacked     int      `json:"stale_packed"`
-	RestoredPacked  int      `json:"restored_packed"`
-	Verified        int      `json:"verified,omitempty"` // CBZs that passed full verification, including books without a download.
-	SourceConflicts int      `json:"source_conflicts,omitempty"`
-	Errors          []string `json:"errors"`
-	Warnings        []string `json:"warnings"`
+	SourceCandidates []SourceCandidate `json:"source_candidates,omitempty"`
+	Fetched          int               `json:"fetched"`
+	Skipped          int               `json:"skipped"`
+	Total            int               `json:"total"`
+	Success          int               `json:"success"`
+	Failed           int               `json:"failed"`
+	New              int               `json:"new"`
+	Updated          int               `json:"updated"`
+	Removed          int               `json:"removed"`
+	StalePacked      int               `json:"stale_packed"`
+	RestoredPacked   int               `json:"restored_packed"`
+	Verified         int               `json:"verified,omitempty"` // CBZs that passed full verification, including books without a download.
+	SourceConflicts  int               `json:"source_conflicts,omitempty"`
+	Errors           []string          `json:"errors"`
+	Warnings         []string          `json:"warnings"`
 }
 
 type Progress struct {
@@ -128,6 +136,7 @@ func (p Progress) clone() Progress {
 	}
 	if p.Result != nil {
 		result := *p.Result
+		result.SourceCandidates = slices.Clone(result.SourceCandidates)
 		result.Errors = slices.Clone(result.Errors)
 		result.Warnings = slices.Clone(result.Warnings)
 		p.Result = &result
