@@ -4,20 +4,16 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
-    "preview": "vite preview",
-    "build:desktop": "vue-tsc --noEmit -p desktop/frontend && vite build desktop/frontend",
-    "package:desktop": "npm run build:desktop && node desktop/package.mjs",
-    "test:desktop": "vitest run --root desktop/frontend --environment jsdom"
+    "dev": "npm run build && go run .",
+    "build": "vue-tsc --noEmit -p frontend && vite build frontend",
+    "test": "vitest run --root frontend --environment jsdom",
+    "package": "npm run build && node package.mjs",
+    "build:desktop": "npm run build",
+    "package:desktop": "npm run package",
+    "test:desktop": "npm test --"
   },
   "dependencies": {
-    "@tailwindcss/postcss": "^4.3.3",
     "@wailsio/runtime": "^3.1.0",
-    "alpinejs": "^3.14.0",
-    "autoprefixer": "^10.5.4",
-    "postcss": "^8.5.26",
-    "sortablejs": "^1.15.0",
     "vue": "^3.5.47"
   },
   "devDependencies": {

@@ -1,24 +1,20 @@
-# Python-generated files
-__pycache__/
-*.py[oc]
-build/
-dist/
-wheels/
-*.egg-info
+# App build and frontend dependencies
+/build/
+/frontend/dist/
+node_modules/
+/ehv-organizer
+/ehv-organizer.exe
 
-# Virtual environments
-.venv
+# Local environments left by older checkouts
+.venv/
+.pytest_cache/
+__pycache__/
 
 # IDE
 .idea/
 .vscode/
 *.swp
 *.swo
-
-# Testing
-.pytest_cache/
-.coverage
-htmlcov/
 
 # Data (runtime generated)
 data/
@@ -39,15 +35,10 @@ tag_translations.json
 .claude/settings.local.json
 .scratch/
 
-# Node.js
-node_modules/
-
-# Frontend build output
-src/ehv_organizer/static/
-
 # OS
 .DS_Store
 Thumbs.db
 
-# local runtime config (moved to data/)
+# Local settings
 /config.yaml
+/desktop.yaml

@@ -13,12 +13,12 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-      - uses: actions/setup-python@v6
+          cache: npm
+      - uses: actions/setup-go@v7
         with:
-          python-version-file: .python-version
-      - uses: astral-sh/setup-uv@v7
+          go-version: '1.27.x'
       - run: npm ci
+      - run: npm test
       - run: npm run build
-      - run: uv sync --locked
-      - run: uv run --locked pytest -q
-      - run: node --test tests/frontend/*.mjs
+      - run: go test ./internal/... ./acceptance
+      - run: go vet ./internal/... ./acceptance
