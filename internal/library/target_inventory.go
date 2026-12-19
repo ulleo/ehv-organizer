@@ -21,6 +21,7 @@ type targetCandidate struct {
 
 type targetInventory struct {
 	files      []targetCandidate
+	gaps       []string
 	paths, ids map[string]int
 }
 
@@ -30,7 +31,12 @@ func inventoryTarget(root string, report tasks.Report) (targetInventory, error) 
 	inv := targetInventory{paths: make(map[string]int), ids: make(map[string]int)}
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
-			return err
+			inv.gaps = append(inv.gaps, fmt.Sprintf("%s 未核验：%v", path, err))
+			return nil
+		}
+		if entry.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 || path == root && !entry.IsDir() {
+			inv.gaps = append(inv.gaps, path+" 未核验：非普通目录或链接，已跳过")
+			return nil
 		}
 		if entry.IsDir() || !strings.EqualFold(filepath.Ext(path), ".cbz") {
 			return nil
@@ -54,7 +60,11 @@ func inventoryTarget(root string, report tasks.Report) (targetInventory, error) 
 				c.gid = ids[0]
 			}
 		}
-		inv.files = append(inv.files, c)
+		if errors.Is(c.problem, fs.ErrPermission) || errors.Is(c.problem, fs.ErrNotExist) {
+			inv.gaps = append(inv.gaps, fmt.Sprintf("%s 未核验：%v", path, c.problem))
+		} else {
+			inv.files = append(inv.files, c)
+		}
 		return nil
 	})
 	for i := range inv.files {

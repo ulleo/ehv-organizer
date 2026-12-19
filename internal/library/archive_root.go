@@ -26,7 +26,7 @@ func archiveRoot(db sqliteReader, gid string) (string, error) {
 func registerArchive(tx *sql.Tx, gid, root string) error {
 	key := initialArchiveRoot + ":" + gid
 	if root == "" {
-		_, err := tx.Exec("DELETE FROM config WHERE key=?", key)
+		_, err := tx.Exec("DELETE FROM config WHERE key IN (?,?)", key, payloadKey+gid)
 		return err
 	}
 	result, err := tx.Exec(`INSERT INTO config(key,value,updated_at) VALUES(?,?,?)
@@ -90,7 +90,8 @@ func verifyLibrarySwitch(p Paths) error {
 				return err
 			}
 			// The query above selects only books registered to a different root.
-			if err := reviewArchive(lib, book, "", switchLibrary).apply(tx, gid); err != nil {
+			review := reviewArchive(lib, book, "", switchLibrary)
+			if err := review.apply(tx, gid); err != nil {
 				return err
 			}
 		}

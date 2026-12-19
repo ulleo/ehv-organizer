@@ -44,7 +44,7 @@ func decimal(digits string) string {
 	return strings.TrimLeft(cbz.ASCIIDigits(digits), "0")
 }
 
-func writeArchive(out io.Writer, book cbz.Book, prior archivePath, result *PackResult, requirePages bool, meter *archiveMeter) error {
+func writeArchive(out io.Writer, book cbz.Book, prior archivePath, result *PackResult, requirePages bool, meter *archiveMeter, payload *cbz.Payload) error {
 	z := zip.NewWriter(out)
 	xml, err := z.Create("ComicInfo.xml")
 	if err != nil {
@@ -53,7 +53,7 @@ func writeArchive(out io.Writer, book cbz.Book, prior archivePath, result *PackR
 	if _, err := xml.Write(book.ComicInfo); err != nil {
 		return err
 	}
-	if err := writePayload(z, book, prior, result, requirePages, meter); err != nil {
+	if err := writePayload(z, book, prior, result, requirePages, meter, payload); err != nil {
 		return err
 	}
 	if result.Pages == 0 {
@@ -62,7 +62,7 @@ func writeArchive(out io.Writer, book cbz.Book, prior archivePath, result *PackR
 	return z.Close()
 }
 
-func writePayload(z *zip.Writer, book cbz.Book, prior archivePath, result *PackResult, requirePages bool, meter *archiveMeter) error {
+func writePayload(z *zip.Writer, book cbz.Book, prior archivePath, result *PackResult, requirePages bool, meter *archiveMeter, payload *cbz.Payload) error {
 	files, err := sourceFiles(book.SourcePath, result, meter)
 	if err != nil {
 		return err
@@ -78,12 +78,12 @@ func writePayload(z *zip.Writer, book cbz.Book, prior archivePath, result *PackR
 		}
 		defer f.Close()
 		if len(files) == 0 {
-			return rebuildArchive(z, previous, result, meter)
+			return rebuildArchive(z, previous, result, meter, payload)
 		}
 		for _, entry := range previous.File {
 			if !entry.FileInfo().IsDir() && cbz.ImageName(entry.Name) {
 				result.Skipped = append(result.Skipped, "源目录未找到图片，已沿用旧 CBZ 内容")
-				return rebuildArchive(z, previous, result, meter)
+				return rebuildArchive(z, previous, result, meter, payload)
 			}
 		}
 	}
@@ -104,7 +104,7 @@ func writePayload(z *zip.Writer, book cbz.Book, prior archivePath, result *PackR
 		if err != nil {
 			return err
 		}
-		_, err = io.Copy(page, f)
+		_, err = io.Copy(io.MultiWriter(page, payload.Entry(name)), f)
 		f.Close()
 		if err != nil {
 			return err
@@ -114,7 +114,7 @@ func writePayload(z *zip.Writer, book cbz.Book, prior archivePath, result *PackR
 	return nil
 }
 
-func rebuildArchive(z *zip.Writer, previous *zip.Reader, result *PackResult, meter *archiveMeter) error {
+func rebuildArchive(z *zip.Writer, previous *zip.Reader, result *PackResult, meter *archiveMeter, payload *cbz.Payload) error {
 	result.Rebuild = true
 	if meter != nil {
 		// Sidecars from the download directory are ignored when rebuilding.
@@ -133,7 +133,7 @@ func rebuildArchive(z *zip.Writer, previous *zip.Reader, result *PackResult, met
 		if err != nil {
 			return err
 		}
-		if err := cbz.CopyVerifiedEntry(page, entry); err != nil {
+		if err := cbz.CopyVerifiedEntry(io.MultiWriter(page, payload.Entry(entry.Name)), entry); err != nil {
 			return err
 		}
 		if !entry.FileInfo().IsDir() {

@@ -131,6 +131,7 @@ func recheckPack(db *packSession, p Paths, gid string) error {
 // recovery and cleanup belong to the owner of the SQLite connection.
 type packJob struct {
 	publication
+	payload      cbz.Payload
 	book         cbz.Book
 	requirePages bool
 	result       PackResult
@@ -220,7 +221,7 @@ func (j *packJob) writeTemp(buffer *bufio.Writer) {
 		buffer.Reset(out)
 		out = buffer
 	}
-	err := writeArchive(out, j.book, prior, &j.result, j.requirePages, j.meter)
+	err := writeArchive(out, j.book, prior, &j.result, j.requirePages, j.meter, &j.payload)
 	if err == nil && buffer != nil {
 		err = buffer.Flush()
 	}

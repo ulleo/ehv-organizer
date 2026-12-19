@@ -17,13 +17,13 @@ import (
 // Verify includes every page's CRC. Use this before granting packed status,
 // transferring ownership or skipping a pack.
 func (l *Library) Verify(b Book) error {
-	return l.verify(b, true)
+	return l.verify(b, true, nil)
 }
 
 // VerifyMetadata checks the path, ZIP directory and ComicInfo (including its
 // CRC), without opening the page entries of an already packed book.
 func (l *Library) VerifyMetadata(b Book) error {
-	return l.verify(b, false)
+	return l.verify(b, false, nil)
 }
 
 func (b Book) MatchesPath(path string) bool {
@@ -31,7 +31,17 @@ func (b Book) MatchesPath(path string) bool {
 	return slices.ContainsFunc(b.Candidates, func(candidate string) bool { return safepath.Key(candidate) == recorded })
 }
 
-func (l *Library) verify(b Book, checkPages bool) error {
+// VerifiedFingerprint retains evidence for later checks while reading the
+// same stream used for CRC verification.
+func (l *Library) VerifiedFingerprint(b Book) (string, error) {
+	var payload Payload
+	if err := l.verify(b, true, &payload); err != nil {
+		return "", err
+	}
+	return payload.Fingerprint(), nil
+}
+
+func (l *Library) verify(b Book, checkPages bool, payload *Payload) error {
 	missing := errors.New("CBZ 不存在")
 	if b.PackedPath == "" {
 		return missing
@@ -55,7 +65,7 @@ func (l *Library) verify(b Book, checkPages bool) error {
 	}
 	defer z.Close()
 	var metadata *zip.File
-	payload := false
+	hasPayload := false
 	for _, entry := range z.File {
 		if strings.EqualFold(entry.Name, "ComicInfo.xml") {
 			if metadata != nil {
@@ -63,13 +73,13 @@ func (l *Library) verify(b Book, checkPages bool) error {
 			}
 			metadata = entry
 		} else if entry.Mode().IsRegular() {
-			payload = true
+			hasPayload = true
 		}
 	}
 	if metadata == nil {
 		return errors.New("ComicInfo 元数据缺失")
 	}
-	if !payload {
+	if !hasPayload {
 		return errors.New("CBZ 缺少元数据以外的内容")
 	}
 	if metadata.UncompressedSize64 != uint64(len(b.ComicInfo)) {
@@ -87,7 +97,11 @@ func (l *Library) verify(b Book, checkPages bool) error {
 	}
 	for _, entry := range z.File {
 		if entry != metadata && entry.Mode().IsRegular() {
-			if err := CopyVerifiedEntry(io.Discard, entry); err != nil {
+			out := io.Discard
+			if payload != nil {
+				out = payload.Entry(entry.Name)
+			}
+			if err := CopyVerifiedEntry(out, entry); err != nil {
 				return err
 			}
 		}
