@@ -280,3 +280,111 @@ func TestTargetScanDistinguishesMissingFromUnverifiedAndKeepsReservation(t *test
 		t.Fatal(r, err)
 	}
 }
+
+func TestTargetScanKeepsOriginalProofAcrossReplacementAndLibrarySwitch(t *testing.T) {
+	for _, mode := range []string{"replaced", "different-library", "duplicate"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			old := filepath.Join(root, ordinary)
+			writeLegacy(t, old, oldEntry{"ComicInfo.xml", currentXML, zip.Store}, oldEntry{"1.jpg", "original", zip.Store})
+			original := readBytes(t, old)
+			s := emptyTargetLibrary(t, root)
+			if got := targetScan(t, s); got.New != 1 {
+				t.Fatal(got)
+			}
+			current := old
+			if mode == "different-library" {
+				root = t.TempDir()
+				current = filepath.Join(root, ordinary)
+			}
+			data := "replacement"
+			if mode == "duplicate" {
+				current = filepath.Join(root, "副本", ordinary)
+				data = "original"
+			}
+			writeLegacy(t, current, oldEntry{"ComicInfo.xml", currentXML, zip.Store}, oldEntry{"1.jpg", data, zip.Store})
+			candidate := readBytes(t, current)
+			originalDownload := t.TempDir()
+			gallery := filepath.Join(originalDownload, "42-Book")
+			if err := os.Mkdir(gallery, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(gallery, "1.jpg"), []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			settings := s.Settings()
+			settings.Download = originalDownload
+			settings.Kavita = root
+			if _, err := s.Configure(library.Setup{Mode: "save", Paths: settings}); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if got := targetScan(t, s); got.Review == 0 || got.Verified != 0 {
+					t.Fatal(got)
+				}
+				if got := runScan(t, s, "deep_scanning", s.StartDeepScan); got.Result == nil || got.Result.RestoredPacked != 0 || len(got.Result.SourceCandidates) != 1 {
+					t.Fatal(got, got.Result)
+				}
+				d, err := s.Detail("ehv:42")
+				if err != nil || d.SourcePath != "" || d.PackedPath != ordinary || d.Status != "organized" {
+					t.Fatal(d, err)
+				}
+				if _, err := s.Pack(d.GID); err == nil {
+					t.Fatal("不应写入存疑包")
+				}
+				if !bytes.Equal(readBytes(t, current), candidate) {
+					t.Fatal("存疑包被改写")
+				}
+			}
+			if mode == "duplicate" {
+				if err := os.Rename(current, filepath.Join(root, "backup.zip")); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(current, original, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if got := targetScan(t, s); got.Verified != 1 || got.Review != 0 {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
+func TestTargetScanRollsBackFailedCommitAndRetainsNoPartialSeries(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "作者", "四季", "2-3.cbz")
+	const seriesXML = `<?xml version='1.0' encoding='utf-8'?>
+<ComicInfo>
+  <Title>四季 2-3</Title>
+  <Series>四季</Series>
+  <Number>2-3</Number>
+  <Tags>tag:秋</Tags>
+  <Gid>ehv:42</Gid>
+</ComicInfo>`
+	writeLegacy(t, path, oldEntry{"ComicInfo.xml", seriesXML, zip.Store}, oldEntry{"1.jpg", "only page", zip.Store})
+	content := readBytes(t, path)
+	s := emptyTargetLibrary(t, root)
+	editPack(t, s, `CREATE TABLE fail(gid TEXT REFERENCES manga(gid) DEFERRABLE INITIALLY DEFERRED);
+ CREATE TRIGGER reject AFTER INSERT ON manga BEGIN INSERT INTO fail VALUES('missing'); END;`)
+	done := runScan(t, s, "target_scanning", s.StartTargetScan)
+	if done.Status != "failed" || done.Result != nil || !strings.Contains(done.Message, "回滚") {
+		t.Fatal(done)
+	}
+	if !bytes.Equal(readBytes(t, path), content) {
+		t.Fatal("提交失败影响了存本")
+	}
+	reopened := desktop(t, filepath.Dir(s.Settings().Database))
+	if page, err := reopened.Resume(); err != nil || page.Total != 0 {
+		t.Fatal(page, err)
+	}
+	if all, err := reopened.ListSeries(); err != nil || len(all) > 0 {
+		t.Fatal(all, err)
+	}
+	if tags, err := reopened.TagDefinitions("tag"); err != nil || len(tags) > 0 {
+		t.Fatal(tags, err)
+	}
+	editPack(t, reopened, "DROP TRIGGER reject")
+	if got := targetScan(t, reopened); got.Verified != 1 || got.New != 1 {
+		t.Fatal(got)
+	}
+}
