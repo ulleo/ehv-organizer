@@ -8,10 +8,11 @@ defineEmits<{ changePage: [page: number]; select: [gid: string] }>()
 const pages = computed(() => Math.ceil(props.data.total / props.data.page_size) || 1)
 
 const date = new Intl.DateTimeFormat('zh-CN', {
-  month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
 })
 
-function formatDate(value: string) {
+function formatDate(value?: string) {
+  if (!value) return '-'
   const time = Date.parse(value)
   return Number.isNaN(time) ? '-' : date.format(time)
 }
@@ -29,7 +30,7 @@ function formatDate(value: string) {
               <th class="w-24">分类</th>
               <th class="w-24">语言</th>
               <th class="w-24">状态</th>
-              <th class="w-36">更新时间 ↓</th>
+              <th class="w-44" aria-sort="descending" title="首次添加到整理库的时间（本地时间）">添加时间 ↓</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-100">
@@ -52,7 +53,7 @@ function formatDate(value: string) {
                   {{ states[item.status]?.label || item.status }}
                 </span>
               </td>
-              <td class="tabular-nums">{{ formatDate(item.updated_at) }}</td>
+              <td class="tabular-nums">{{ formatDate(item.created_at) }}</td>
             </tr>
           </tbody>
         </table>

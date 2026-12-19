@@ -250,7 +250,7 @@ func importGallery(tx *sql.Tx, gid, source, title string, g *gallery) (bool, err
 		}
 		return count > 0, err
 	}
-	// Don't bump updated_at (and reorder the list) when the scan changes nothing.
+	// Don't bump updated_at when the scan changes nothing.
 	_, err = tx.Exec(`UPDATE manga SET source_path=?1,token=?2,
    title=coalesce(nullif(?3,''),title), title_japanese=coalesce(nullif(?4,''),title_japanese),
    category=nullif(?5,''), language=coalesce(nullif(?6,''),language), updated_at=?7
