@@ -19,18 +19,24 @@ type sourceHistory struct {
 }
 
 func (h *sourceHistory) remember(paths ...string) {
+	for _, name := range paths {
+		h.rememberPath(name)
+	}
+}
+
+func (h *sourceHistory) rememberPath(name string) string {
 	if h.sources == nil {
 		h.sources = make(map[string]struct{})
 	}
-	for _, name := range paths {
-		if name == "" {
-			continue
-		}
-		h.sources[name] = struct{}{}
-		if resolved, err := safepath.ResolveExisting(name); err == nil {
-			h.sources[resolved] = struct{}{}
-		}
+	if name == "" {
+		return ""
 	}
+	h.sources[name] = struct{}{}
+	if resolved, err := safepath.ResolveExisting(name); err == nil {
+		h.sources[resolved] = struct{}{}
+		return resolved
+	}
+	return name
 }
 
 func includeDownloads(history []string, roots ...string) []string {
@@ -63,19 +69,54 @@ func (h *sourceHistory) restore(saved profile) {
 	h.savedSources = len(saved.Sources)
 	h.savedDownloads = len(saved.Downloads)
 	h.downloads = includeDownloads(h.downloads, saved.Downloads...)
-	h.remember(saved.Sources...)
-	// Older profiles can list an alias as a download root but only record
-	// its original location in Sources. The alias may already have moved.
-	// Consider top-level directories only, never each ordinary gallery.
+	if saved.ResolvedRoots {
+		h.remember(saved.Sources...)
+	} else {
+		h.restoreMixedSources(saved)
+	}
+	h.rememberConfig(saved.Paths)
+}
+
+// Older profiles may name a root by an alias that has since moved. Its
+// original location is mixed with individual galleries in Sources. Keep all
+// paths protected, but do not enumerate the pages of known galleries.
+func (h *sourceHistory) restoreMixedSources(saved profile) {
+	aliases := make(map[string]string)
+	for _, path := range saved.Sources {
+		if resolved := h.rememberPath(path); resolved != path {
+			aliases[path] = resolved
+		}
+	}
+	candidates := make(map[string]bool)
 	for _, path := range saved.Sources {
 		if _, child := h.sources[filepath.Dir(path)]; child || slices.Contains(h.downloads, path) {
 			continue
 		}
 		if info, err := os.Stat(path); err == nil && info.IsDir() {
+			candidates[path] = true
+		}
+	}
+	for alias, physical := range aliases {
+		if _, child := h.sources[filepath.Dir(alias)]; child {
+			delete(candidates, physical)
+		}
+	}
+	// A database imported without its settings can contain galleries from
+	// unrelated directories. If it is offline, err on the side of protection.
+	if len(candidates) > 0 {
+		if db, err := openReadOnly(saved.Paths.Database); err == nil {
+			defer db.Close()
+			_ = visitSources(db, func(path string) {
+				delete(candidates, path)
+				delete(candidates, aliases[path])
+			})
+		}
+	}
+	for _, path := range saved.Sources {
+		if candidates[path] {
 			h.downloads = includeDownloads(h.downloads, path)
 		}
 	}
-	h.rememberConfig(saved.Paths)
 }
 
 // A writer and the logger each own a snapshot of names. Never cache the
@@ -172,23 +213,29 @@ func (s *Service) rememberLibrary(path string) error {
 }
 
 func (s *Service) protectSources(db *sql.DB, outputs ...string) error {
+	var sources []string
+	if err := visitSources(db, func(source string) {
+		if _, known := s.sources[source]; !known {
+			sources = append(sources, source)
+		}
+	}); err != nil {
+		return err
+	}
+	return s.protectPaths(outputs, sources)
+}
+
+func visitSources(db *sql.DB, visit func(string)) error {
 	rows, err := db.Query("SELECT DISTINCT source_path FROM manga WHERE source_path<>''")
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	var sources []string
 	for rows.Next() {
 		var source string
 		if err := rows.Scan(&source); err != nil {
 			return err
 		}
-		if _, known := s.sources[source]; !known {
-			sources = append(sources, source)
-		}
+		visit(source)
 	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	return s.protectPaths(outputs, sources)
+	return rows.Err()
 }
