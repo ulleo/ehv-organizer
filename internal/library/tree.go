@@ -110,14 +110,10 @@ func readTreeTags(db sqliteReader) (map[string]treeTags, error) {
 }
 
 func (s *Service) Tree() ([]*TreeNode, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	db, err := s.openView()
-	if err != nil {
-		return nil, err
-	}
-	defer db.Close()
+	return readSnapshot(s, readTree)
+}
 
+func readTree(db sqliteReader) ([]*TreeNode, error) {
 	tags, err := readTreeTags(db)
 	if err != nil {
 		return nil, err

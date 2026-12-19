@@ -48,13 +48,10 @@ type SeriesMember struct {
 var missingSeries = errors.New("系列不存在，请刷新目录。")
 
 func (s *Service) ListSeries() ([]SeriesSummary, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	db, err := s.openView()
-	if err != nil {
-		return nil, err
-	}
-	defer db.Close()
+	return readSnapshot(s, readSeriesList)
+}
+
+func readSeriesList(db sqliteReader) ([]SeriesSummary, error) {
 	rows, err := db.Query(seriesSummaries + " ORDER BY name,id")
 	if err != nil {
 		return nil, err
@@ -76,15 +73,14 @@ func (item *SeriesSummary) scan(row interface{ Scan(...any) error }) error {
 }
 
 func (s *Service) Series(id int) (*Series, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	db, err := s.openView()
-	if err != nil {
-		return nil, err
-	}
-	defer db.Close()
+	return readSnapshot(s, func(db sqliteReader) (*Series, error) {
+		return readSeries(db, id)
+	})
+}
+
+func readSeries(db sqliteReader, id int) (*Series, error) {
 	result := &Series{Members: []SeriesMember{}}
-	err = result.scan(db.QueryRow(seriesSummaries+" HAVING id=?", id))
+	err := result.scan(db.QueryRow(seriesSummaries+" HAVING id=?", id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, missingSeries
 	}

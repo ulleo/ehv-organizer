@@ -36,18 +36,13 @@ func (s *Service) SearchByTag(number int, key TagKey, status string) (*Page, err
 }
 
 func (s *Service) search(number int, filter listFilter) (*Page, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	db, err := s.openView()
-	if err != nil {
-		return nil, err
-	}
-	defer db.Close()
-	page, err := queryPage(db, s.path, number, filter)
-	if err == nil {
-		page.Writable = s.identity != nil
-	}
-	return page, err
+	return readSnapshot(s, func(db sqliteReader) (*Page, error) {
+		page, err := queryPage(db, s.path, number, filter)
+		if err == nil {
+			page.Writable = s.identity != nil
+		}
+		return page, err
+	})
 }
 
 func readPage(path string, number int) (*Page, error) {
