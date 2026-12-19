@@ -12,9 +12,10 @@ import (
 // Only the writer updates the history. A source remains read-only after
 // switching catalogs, removing its last record, or redirecting an alias.
 type sourceHistory struct {
-	downloads    []string
-	sources      map[string]struct{}
-	savedSources int
+	downloads      []string
+	sources        map[string]struct{}
+	savedSources   int
+	savedDownloads int
 }
 
 func (h *sourceHistory) remember(paths ...string) {
@@ -51,29 +52,29 @@ func includeDownloads(history []string, roots ...string) []string {
 }
 
 func (h *sourceHistory) rememberConfig(p Paths) {
+	h.remember(p.Export)
 	h.downloads = includeDownloads(h.downloads, p.Download)
-	h.remember(p.Download, p.Export)
+	for _, root := range h.downloads {
+		h.sources[root] = struct{}{}
+	}
 }
 
 func (h *sourceHistory) restore(saved profile) {
 	h.savedSources = len(saved.Sources)
-	// Older profiles mixed download roots, galleries and exports.
-	// Retain top-level directories without enumerating each gallery.
-	if saved.Downloads == nil {
-		known := make(map[string]bool)
-		for _, path := range saved.Sources {
-			known[path] = true
-		}
-		for _, path := range saved.Sources {
-			if !known[filepath.Dir(path)] {
-				if info, err := os.Stat(path); err == nil && info.IsDir() {
-					h.downloads = includeDownloads(h.downloads, path)
-				}
-			}
-		}
-	}
+	h.savedDownloads = len(saved.Downloads)
 	h.downloads = includeDownloads(h.downloads, saved.Downloads...)
 	h.remember(saved.Sources...)
+	// Older profiles can list an alias as a download root but only record
+	// its original location in Sources. The alias may already have moved.
+	// Consider top-level directories only, never each ordinary gallery.
+	for _, path := range saved.Sources {
+		if _, child := h.sources[filepath.Dir(path)]; child || slices.Contains(h.downloads, path) {
+			continue
+		}
+		if info, err := os.Stat(path); err == nil && info.IsDir() {
+			h.downloads = includeDownloads(h.downloads, path)
+		}
+	}
 	h.rememberConfig(saved.Paths)
 }
 
@@ -135,7 +136,7 @@ func (s *Service) retainScanSources(p Paths, aliases []string) error {
 	}
 	// Persist before a scan can move or remove the last database reference.
 	s.rememberConfig(p)
-	if s.savedSources != len(s.sources) {
+	if s.savedSources != len(s.sources) || s.savedDownloads != len(s.downloads) {
 		return s.saveProfile(s.settingsFile, p)
 	}
 	return nil

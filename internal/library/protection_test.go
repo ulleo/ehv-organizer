@@ -423,6 +423,112 @@ func TestOldProfileProtectsNewLinksUnderHistoricalDownloads(t *testing.T) {
 	}
 }
 
+func TestScanPersistsPhysicalRootFromEarlierProfile(t *testing.T) {
+	root, original, active := t.TempDir(), t.TempDir(), t.TempDir()
+	alias := filepath.Join(root, "alias")
+	galleryLink(t, original, alias)
+	work := filepath.Join(root, "work.db")
+	scanLibrary(t, library.Paths{Database: work, Download: active})
+	// Earlier releases kept the physical directory only in protected_sources.
+	yaml := "desktop: true\npaths:\n  database: " + work + "\n  ehviewer_download: " + active +
+		"\nprotected_downloads:\n  - " + active + "\n  - " + alias +
+		"\nprotected_sources:\n  - " + active + "\n  - " + alias + "\n  - " + original + "\n"
+	profile := filepath.Join(root, "profile", "desktop.yaml")
+	if err := os.WriteFile(profile, []byte(yaml), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := desktop(t, root)
+	if _, err := s.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	if result := scan(t, s); result.Status != "completed" {
+		t.Fatal(result)
+	}
+	if string(readBytes(t, profile)) == yaml {
+		t.Fatal("没有新漫画时仍需补全旧配置的下载根")
+	}
+	if err := os.Rename(alias, filepath.Join(root, "moved")); err != nil {
+		t.Fatal(err)
+	}
+	p := s.Settings()
+	p.Kavita = t.TempDir()
+	galleryLink(t, p.Kavita, filepath.Join(original, "1-new"))
+	for _, stage := range []string{"扫描后", "升级前别名已移走"} {
+		if stage == "升级前别名已移走" {
+			if err := os.WriteFile(profile, []byte(yaml), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s = desktop(t, root)
+		if _, err := s.Resume(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Configure(library.Setup{Mode: "save", Paths: p}); err == nil {
+			t.Fatalf("%s未保护旧配置中的物理下载根", stage)
+		}
+	}
+}
+
+func retainedPackFile(t *testing.T, dir, ext string, issue error) string {
+	t.Helper()
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if filepath.Ext(file.Name()) == ext && strings.Contains(issue.Error(), file.Name()) {
+			return file.Name()
+		}
+	}
+	t.Fatalf("未保留并提示受保护的 %s 文件：%v", ext, issue)
+	return ""
+}
+
+func TestPackDoesNotCleanDirectoryMovedIntoDownload(t *testing.T) {
+	for _, stage := range []string{"sync", "rollback"} {
+		t.Run(stage, func(t *testing.T) {
+			s, p := packSetup(t)
+			old := priorCBZ(t, p.Kavita, ordinary, "ehv:42")
+			editPack(t, s, "UPDATE manga SET packed_path=?", ordinary)
+			from, to := filepath.Join(p.Kavita, "Artist"), filepath.Join(p.Download, "1-new")
+			move := func() {
+				if err := os.Rename(from, to); err != nil {
+					t.Skipf("系统禁止移动已打开的目录：%v", err)
+				}
+				if err := os.Mkdir(from, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			disk := library.PackStorage{}
+			if stage == "sync" {
+				disk.Sync = func(f *os.File) error {
+					move()
+					return f.Sync()
+				}
+			} else {
+				disk.Commit = func(tx *sql.Tx) error {
+					move()
+					return errors.New("模拟提交失败")
+				}
+			}
+			_, err := packWith(t, s, disk)
+			if err == nil {
+				t.Fatal("目录已被移进下载源仍报告成功")
+			}
+			tmp := retainedPackFile(t, to, ".tmp", err)
+			if stage == "rollback" {
+				backup := retainedPackFile(t, to, ".bak", err)
+				if string(readBytes(t, filepath.Join(to, backup))) != string(old) {
+					t.Fatalf("移动后修改了备份：%v", err)
+				}
+				if string(readBytes(t, filepath.Join(to, filepath.Base(ordinary)))) != string(readBytes(t, filepath.Join(to, tmp))) {
+					t.Fatal("移动后修改了已发布文件")
+				}
+			}
+		})
+	}
+}
+
 func TestPackRechecksHistoricalDownloadLinks(t *testing.T) {
 	for _, stage := range []string{"发布前", "提交后", "回滚前"} {
 		t.Run(stage, func(t *testing.T) {
@@ -475,26 +581,9 @@ func TestPackRechecksHistoricalDownloadLinks(t *testing.T) {
 				}
 			}
 			if stage != "提交后" {
-				files, readErr := os.ReadDir(link)
-				if readErr != nil {
-					t.Fatal(readErr)
-				}
-				var tmp, backup string
-				for _, file := range files {
-					switch filepath.Ext(file.Name()) {
-					case ".tmp":
-						tmp = file.Name()
-					case ".bak":
-						backup = file.Name()
-					}
-				}
-				if tmp == "" || !strings.Contains(err.Error(), tmp) {
-					t.Errorf("未保留并提示受保护的临时文件：%v", err)
-				}
+				retainedPackFile(t, link, ".tmp", err)
 				if stage == "回滚前" {
-					if backup == "" || !strings.Contains(err.Error(), backup) {
-						t.Fatalf("未保留并提示受保护的备份：%v", err)
-					}
+					backup := retainedPackFile(t, link, ".bak", err)
 					prior = filepath.Join("Artist", backup)
 				}
 			}

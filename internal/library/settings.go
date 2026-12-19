@@ -108,6 +108,7 @@ func (s *Service) saveProfile(path string, p Paths) error {
 		return err
 	}
 	s.savedSources = len(s.sources)
+	s.savedDownloads = len(s.downloads)
 	return nil
 }
 
