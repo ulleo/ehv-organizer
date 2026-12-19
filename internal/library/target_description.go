@@ -38,7 +38,7 @@ func readTargetDescription(z *zip.Reader) (targetDescription, []byte, error) {
 		if err := cbz.CopyVerifiedEntry(&raw, entry); err != nil {
 			return doc, nil, err
 		}
-		if err := xml.Unmarshal(raw.Bytes(), &doc); err != nil {
+		if err := decodeMetadata(bytes.NewReader(raw.Bytes()), &doc); err != nil {
 			return doc, nil, fmt.Errorf("ComicInfo 格式不正确：%w", err)
 		}
 	}

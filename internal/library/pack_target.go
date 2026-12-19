@@ -74,11 +74,13 @@ func checkOwnership(z *zip.Reader, gid string, known bool) error {
 		if err := cbz.CopyVerifiedEntry(&metadata, entry); err != nil {
 			return err
 		}
-		ids, err := metadataIDs(&metadata)
-		if err != nil {
+		var doc struct {
+			IDs []string `xml:"Gid"`
+		}
+		if err := decodeMetadata(&metadata, &doc); err != nil {
 			return err
 		}
-		for _, id := range ids {
+		for _, id := range doc.IDs {
 			if id = strings.TrimSpace(id); id == "" {
 				continue
 			}
@@ -95,32 +97,29 @@ func checkOwnership(z *zip.Reader, gid string, known bool) error {
 }
 
 // Consume to EOF to reject multiple XML roots.
-func metadataIDs(r io.Reader) ([]string, error) {
+func decodeMetadata(r io.Reader, doc any) error {
 	decoder := xml.NewDecoder(r)
-	var doc struct {
-		IDs []string `xml:"Gid"`
-	}
 	readRoot := false
 	for {
 		token, err := decoder.Token()
 		if err == io.EOF && readRoot {
-			return doc.IDs, nil
+			return nil
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 		switch t := token.(type) {
 		case xml.StartElement:
 			if readRoot {
-				return nil, errors.New("ComicInfo 存在多个根节点")
+				return errors.New("ComicInfo 存在多个根节点")
 			}
-			if err := decoder.DecodeElement(&doc, &t); err != nil {
-				return nil, err
+			if err := decoder.DecodeElement(doc, &t); err != nil {
+				return err
 			}
 			readRoot = true
 		case xml.CharData:
 			if strings.TrimSpace(string(t)) != "" {
-				return nil, errors.New("ComicInfo 包含无效文本")
+				return errors.New("ComicInfo 包含无效文本")
 			}
 		}
 	}

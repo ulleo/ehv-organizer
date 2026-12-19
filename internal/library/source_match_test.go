@@ -16,12 +16,16 @@ func TestSourceMustMatchEveryArchiveEntryBeforeReconnecting(t *testing.T) {
 		{"page", "new", "notes", false},
 		{"sidecar", "two", "other", false},
 		{"order", "two", "notes", true},
+		{"multiple-roots", "two", "notes", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, p := packSetup(t)
 			entries := []oldEntry{{"ComicInfo.xml", currentXML, zip.Deflate}, {"2.jpg", tc.first, zip.Store}, {"10.jpg", "ten", zip.Store}, {"Z.txt", tc.last, zip.Store}}
 			if tc.reversed {
 				entries[1], entries[2] = entries[2], entries[1]
+			}
+			if tc.name == "multiple-roots" {
+				entries[0].data += "<ComicInfo><Gid>ehv:99</Gid></ComicInfo>"
 			}
 			writeLegacy(t, filepath.Join(p.Kavita, ordinary), entries...)
 			editPack(t, s, "UPDATE manga SET source_path='',packed_path=?,title='',final_title='Book',notes='我的备注'", ordinary)
