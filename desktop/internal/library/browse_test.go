@@ -90,11 +90,61 @@ func TestSearchExactGIDBeforePagination(t *testing.T) {
         ('ehv:420','夏','packed','2026-01-01');
       WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<20)
       INSERT INTO manga (gid,title,status,updated_at)
-      SELECT 'ehv:' || n, '第42话', 'packed', '2026-12-01' FROM seq;`)
+      SELECT 'ehv:' || n, CASE WHEN n<20 THEN '第42话' ELSE '秋' END, 'packed', '2026-12-01' FROM seq;
+      INSERT INTO tag_definitions VALUES (1,'group','circle','社团42');
+      INSERT INTO tags (manga_gid,tag_def_id) VALUES ('ehv:1',1),('ehv:20',1);`)
 	for number, want := range []string{"ehv:42", "ehv:20"} {
 		page, err := books.Search(number+1, "42", "")
 		if err != nil || page.Total != 21 || len(page.Items) == 0 || page.Items[0].GID != want {
 			t.Fatalf("编号查询第 %d 页 = %+v, %v", number+1, page, err)
+		}
+	}
+}
+
+func TestSearchJapaneseTitleAndLinkedTagNames(t *testing.T) {
+	books := openBrowsingSample(t, `
+      INSERT INTO manga (gid,title,title_japanese,status,updated_at) VALUES
+        ('ehv:1','春','春の本','pending','2026-01-01'),
+        ('ehv:2','夏',NULL,'packed','2026-01-02'),
+        ('ehv:3','秋',NULL,'organized','2026-01-03');
+      INSERT INTO tag_definitions VALUES
+        (1,'artist','Alpha','甲![](https://example.invalid/a)画师'),
+        (2,'group','Circle','甲社团'),
+        (3,'cosplayer','Actor','扮演者'),
+        (4,'character','A%_\B',NULL),
+        (5,'custom','win![icon](https://example.invalid/b)ter','冬日'),
+        (6,'custom','unused','未关联');
+      INSERT INTO tags (manga_gid,tag_def_id,origin) VALUES
+        ('ehv:1',1,'manual'),('ehv:1',2,NULL),('ehv:2',2,NULL),
+        ('ehv:2',3,NULL),('ehv:2',4,NULL),('ehv:3',5,'manual');`)
+	for _, tc := range []struct {
+		query, status string
+		want          []string
+	}{
+		{"の本", "", []string{"ehv:1"}},
+		{"LPH", "", []string{"ehv:1"}},
+		{"甲画", "", []string{"ehv:1"}},
+		{"cir", "", []string{"ehv:2", "ehv:1"}},
+		{"甲", "", []string{"ehv:2", "ehv:1"}},
+		{"社团", "pending", []string{"ehv:1"}},
+		{"actor", "", []string{"ehv:2"}},
+		{"扮演", "", []string{"ehv:2"}},
+		{`%_\`, "", []string{"ehv:2"}},
+		{"Winter", "", []string{"ehv:3"}},
+		{"冬日", "", []string{"ehv:3"}},
+		{"example.invalid", "", nil},
+		{"未关联", "", nil},
+	} {
+		page, err := books.Search(1, tc.query, tc.status)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, item := range page.Items {
+			got = append(got, item.GID)
+		}
+		if !slices.Equal(got, tc.want) || page.Total != len(tc.want) || page.Stats.Total != 3 {
+			t.Errorf("搜索 %q 状态 %q 得到 %v，命中 %d 本，全库 %d 本", tc.query, tc.status, got, page.Total, page.Stats.Total)
 		}
 	}
 }
@@ -221,6 +271,37 @@ func TestTreeSearchTitlesFollowEachLeafDisplayName(t *testing.T) {
 	check(dir[1].Children[0], "Ch.1 春", "Chapter", "本編", "正篇", "春")
 	check(dir[1].Children[1], "SP01 附录", "Bonus", "おまけ", "特典", "附录")
 	check(dir[2], "单行本", "Standalone", "単行本")
+}
+
+func TestTreeSearchTagsFollowPendingAndSeriesLeaves(t *testing.T) {
+	books := openBrowsingSample(t, `
+      INSERT INTO manga (gid,title,target_folder,status,updated_at) VALUES
+        ('ehv:1','春',NULL,'pending','2026-01-01'),('ehv:2','夏','A','packed','2026-01-02');
+      INSERT INTO series VALUES (42,'四季','A'),(43,'合集','A');
+      INSERT INTO manga_series VALUES ('ehv:2',42,'1',1),('ehv:2',43,NULL,1);
+      INSERT INTO tag_definitions VALUES
+        (1,'artist','Alpha','画![](https://example.invalid/a)师'),
+        (2,'group','Circle','社团'),
+        (3,'character','Rin','林'),
+        (4,'custom','Other',NULL);
+      INSERT INTO tags (manga_gid,tag_def_id) VALUES
+        ('ehv:1',2),('ehv:2',1),('ehv:2',3),('ehv:2',4);`)
+	tree, err := books.Tree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tree[0].Children[0].SearchTags; !slices.Equal(got, []string{"Circle", "社团"}) {
+		t.Errorf("待整理标签 = %v", got)
+	}
+	if len(tree[1].Children) != 2 {
+		t.Fatal("同一作品应在两个系列中显示")
+	}
+	for _, series := range tree[1].Children {
+		leaf := series.Children[0]
+		if leaf.Ambiguous || !slices.Equal(leaf.SearchTags, []string{"Alpha", "画师", "Rin", "林", "Other"}) {
+			t.Errorf("普通标签不应影响多作者判定，系列成员 = %+v", leaf)
+		}
+	}
 }
 
 func TestTreeOrdersChaptersAndSpecialsWithinEachFolder(t *testing.T) {

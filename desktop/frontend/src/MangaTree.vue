@@ -21,7 +21,7 @@ import { useLibraryViews } from './editor'
 import { states } from './status'
 
 const props = defineProps<{ keyword: string; status: TreeNode['status']; focusGid?: string }>()
-const emit = defineEmits<{ clearFilters: [] }>()
+const emit = defineEmits<{ clearKeyword: []; clearStatus: [] }>()
 const roots = shallowRef<TreeNode[]>()
 const selected = shallowRef<TreeNode>()
 const tree = ref<HTMLElement>()
@@ -42,6 +42,19 @@ function rememberWidth(value: number) {
 const expandPath = shallowRef<TreeNode[]>()
 const error = ref('')
 
+// Normalize once per book across all its series. Keep tag boundaries intact.
+const tagText = computed(() => {
+  const tags = new Map<string, string>()
+  function index(node: TreeNode) {
+    if (node.gid && node.search_tags?.length && !tags.has(node.gid)) {
+      tags.set(node.gid, node.search_tags.join('\0').toLowerCase())
+    }
+    node.children?.forEach(index)
+  }
+  roots.value?.forEach(index)
+  return tags
+})
+
 // Filter the displayed rows only. Directory actions always use the full node.
 const matches = computed(() => {
   const query = props.keyword.toLowerCase()
@@ -50,25 +63,28 @@ const matches = computed(() => {
   const gid = 'ehv:' + query.trim().replace(/^ehv:/, '')
   const visible = new Set<TreeNode>()
   const gidPath = new Set<TreeNode>()
-  function visit(node: TreeNode) {
-    let statusMatch = !status || node.status === status
-    const gidMatch = node.gid === gid && statusMatch
-    if (gidMatch) gidPath.add(node)
-    let titleMatch = !query || gidMatch || node.name.toLowerCase().includes(query)
+  function matchesKeyword(node: TreeNode, statusMatch = true) {
+    return !query || node.name.toLowerCase().includes(query)
       || (node.name === '_unknown' && !node.gid && '未分组'.includes(query))
       || !!node.search_titles?.some(title => title.toLowerCase().includes(query))
-    // As in the legacy tree, different children can satisfy the two filters.
+      || (statusMatch && !!node.gid && (node.gid === gid || !!tagText.value.get(node.gid)?.includes(query)))
+  }
+  function visit(node: TreeNode) {
+    let statusMatch = !status || node.status === status
+    if (node.gid === gid && statusMatch) gidPath.add(node)
+    let keywordMatch = matchesKeyword(node, statusMatch)
+    // Retain the legacy title and directory behavior. GID and tags match individual books.
     for (const child of node.children ?? []) {
       const found = visit(child)
-      titleMatch ||= found.titleMatch
+      keywordMatch ||= found.keywordMatch
       statusMatch ||= found.statusMatch
       if (gidPath.has(child)) gidPath.add(node)
     }
-    if (titleMatch && statusMatch) visible.add(node)
-    return { titleMatch, statusMatch }
+    if (keywordMatch && statusMatch) visible.add(node)
+    return { keywordMatch, statusMatch }
   }
   roots.value?.forEach(visit)
-  return { visible, gidPath }
+  return { visible, gidPath, matchesKeyword }
 })
 
 let revision = 0
@@ -97,12 +113,17 @@ function preferredPath(nodes: TreeNode[], match: (node: TreeNode) => boolean, wi
 }
 
 function showManga(gid: string) {
-  const path = preferredPath(roots.value ?? [], node => node.gid === gid, selected.value)
-  if (!path) return
-  const visible = matches.value?.visible
-  if (visible && path.some(node => !visible.has(node))) emit('clearFilters')
+  const nodes = roots.value ?? []
+  const current = selected.value
+  const path = current?.gid === gid
+    ? findPath(nodes, node => node === current)
+    : preferredPath(nodes, node => node.gid === gid, current)
+  const book = path?.at(-1)
+  if (!book) return
+  if (matches.value && !matches.value.matchesKeyword(book)) emit('clearKeyword')
+  if (props.status && book.status !== props.status) emit('clearStatus')
   expandPath.value = path
-  selected.value = path.at(-1)
+  selected.value = book
   nextTick(() => {
     tree.value?.querySelector('[aria-current="true"]')?.scrollIntoView?.({ block: 'center' })
     expandPath.value = undefined
@@ -241,7 +262,8 @@ onUnmounted(endDrag)
        @keydown.enter.prevent="rememberWidth(defaultWidth)">
     <span class="h-10 w-1 rounded-full bg-slate-300 group-hover:bg-teal-600 group-focus:bg-teal-600"></span>
   </div>
-  <MangaDetail v-if="selected?.gid" :key="selected.gid" class="flex-1" :gid="selected.gid" @close="selected = undefined" />
+  <MangaDetail v-if="selected?.gid" :key="selected.gid" class="flex-1" :gid="selected.gid" locate
+               @locate="showManga(selected.gid)" @close="selected = undefined" />
   <section v-else class="min-w-0 flex-1 overflow-auto rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
     <template v-if="selected">
       <span class="text-sm text-slate-600">{{ selected.series_id ? '系列' : '目录' }}</span>

@@ -187,6 +187,7 @@ test.each([false, true])('从列表定位后展开路径并滚动，刷新不抢
     expect(scroll.mock.contexts).toContain(current().element)
     expect(view.get('button[title="合集"]').attributes('aria-expanded')).toBe('false')
     expect(view.get('[aria-label="漫画详情"]').text()).toContain(a.gid)
+    expect(view.get('aside header').text()).toContain('在树中定位')
     await click(view, '社团')
     await view.vm.refresh()
     expect(current().attributes('title')).toBe('社团')
@@ -195,6 +196,47 @@ test.each([false, true])('从列表定位后展开路径并滚动，刷新不抢
   } finally {
     HTMLElement.prototype.scrollIntoView = original
   }
+})
+
+test('树内重复定位保留当前系列和编辑草稿，仅清除挡住该漫画的筛选', async ({ onTestFinished }) => {
+  const scroll = vi.fn()
+  const original = HTMLElement.prototype.scrollIntoView
+  HTMLElement.prototype.scrollIntoView = scroll
+  onTestFinished(() => { HTMLElement.prototype.scrollIntoView = original })
+  vi.mocked(library.loadTree).mockResolvedValue(folders)
+  vi.mocked(library.getDetail).mockClear().mockResolvedValue(detail)
+  const view = mount(LibraryBrowser, { props: { initial: { ...page, writable: true } } })
+  await click(view, '目录树')
+  const search = view.get<HTMLInputElement>('[aria-label="搜索目录树"]')
+  const status = view.get<HTMLSelectElement>('[aria-label="目录树状态"]')
+  await search.setValue(a.gid)
+  await click(view, 'Ch.1 春')
+  await click(view, '编辑')
+  await view.get('[aria-label="备注"]').setValue('未保存的草稿')
+  const panel = view.get('aside').element
+  async function locate(keyword: string, state: string) {
+    scroll.mockClear()
+    await click(view, '在树中定位')
+    const current = view.get('button[aria-current="true"]')
+    expect(current.attributes('title')).toBe('Ch.1 春')
+    expect(scroll.mock.contexts).toEqual([current.element])
+    expect(scroll).toHaveBeenCalledWith({ block: 'center' })
+    expect(search.element.value).toBe(keyword)
+    expect(status.element.value).toBe(state)
+    expect(view.get('aside').element).toBe(panel)
+    expect(view.get<HTMLTextAreaElement>('[aria-label="备注"]').element.value).toBe('未保存的草稿')
+  }
+  await locate(a.gid, '')
+  await search.setValue('')
+  expect(view.get('button[title="合集"]').attributes('aria-expanded')).toBe('true')
+  await status.setValue('organized')
+  await search.setValue('冬')
+  await locate('', 'organized')
+  await search.setValue('春')
+  await status.setValue('packed')
+  await locate('春', '')
+  expect(library.getDetail).toHaveBeenCalledTimes(1)
+  view.unmount()
 })
 
 test('目录树宽度支持键盘调整，切换视图后保留并可还原', async () => {
@@ -318,5 +360,39 @@ test('目录树即时查找各标题和系列，保留原有展开、选择和�
   expect(list).not.toHaveBeenCalled()
   await click(view, '漫画列表')
   expect(view.get<HTMLInputElement>('[aria-label="搜索标题"]').element.value).toBe('列表关键词')
+  view.unmount()
+})
+
+test('按标签原名和译名筛选漫画，保留折叠状态且只匹配同一本的状态', async () => {
+  const nodes = structuredClone(folders)
+  const tags = ['Alpha', '画师甲', 'Circle X', '社团乙', 'Cosplay C', '角色丙', '100%_summer', '盛夏']
+  for (const series of nodes[0].children!.slice(0, 2)) series.children![0].search_tags = tags
+  vi.mocked(library.loadTree).mockResolvedValue(nodes)
+  vi.mocked(library.getDetail).mockClear()
+  const view = mount(LibraryBrowser, { attachTo: document.body, props: { initial: page } })
+  await click(view, '目录树')
+  const tree = view.get('[aria-label="漫画目录树"]')
+  const search = view.get('[aria-label="搜索目录树"]')
+  const visible = () => tree.findAll('button[title]').filter(row => row.isVisible()).map(row => row.attributes('title'))
+  await search.setValue('盛夏')
+  expect(visible()).toEqual(['作者'])
+  await click(view, '作者')
+  await click(view, '春夏')
+  await click(view, '合集')
+  for (const query of ['alpha', '画师甲', 'CIRCLE', '社团乙', 'play c', '角色丙', '%_', '盛夏']) {
+    await search.setValue(query)
+    expect(visible()).toEqual(['作者', '春夏', 'Ch.2 春', '合集', 'Ch.1 春'])
+  }
+  await view.get('[aria-label="目录树状态"]').setValue('packed')
+  expect(tree.text()).toContain('没有匹配的目录或漫画')
+  vi.mocked(library.searchManga).mockResolvedValue(page)
+  const refreshed = structuredClone(folders)
+  refreshed[0].children![0].children![1].search_tags = ['盛夏']
+  vi.mocked(library.loadTree).mockResolvedValue(refreshed)
+  await view.vm.refresh()
+  expect(visible()).toEqual(['作者', '春夏', 'Ch.3 夏'])
+  await view.get('[aria-label="目录树状态"]').setValue('')
+  expect(visible()).toEqual(['作者', '春夏', 'Ch.3 夏'])
+  expect(library.getDetail).not.toHaveBeenCalled()
   view.unmount()
 })
